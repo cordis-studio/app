@@ -1,0 +1,2 @@
+.sdk-example-page { padding: 16px; border-inline-start: 4px solid var(--primary, CanvasText); }
+.sdk-example-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 16px; }

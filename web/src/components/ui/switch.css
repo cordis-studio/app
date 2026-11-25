@@ -1,0 +1,9 @@
+.cordiss-switch { display: grid; flex: none; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 8px; background: transparent; cursor: pointer; }
+.cordiss-switch-track { position: relative; display: block; width: 40px; height: 24px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); transition: background .15s, border-color .15s; }
+.cordiss-switch-thumb { position: absolute; inset-block-start: 2px; inset-inline-start: 2px; width: 18px; height: 18px; border: 1px solid var(--muted); border-radius: 50%; background: var(--surface); transition: transform .15s; }
+.cordiss-switch[data-state='checked'] .cordiss-switch-track { border-color: var(--accent); background: var(--accent); }
+.cordiss-switch[data-state='checked'] .cordiss-switch-thumb { border-color: var(--surface); transform: translateX(16px); }
+[dir='rtl'] .cordiss-switch[data-state='checked'] .cordiss-switch-thumb { transform: translateX(-16px); }
+.cordiss-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.cordiss-switch:disabled { opacity: .5; cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) { .cordiss-switch-track, .cordiss-switch-thumb { transition: none; } }

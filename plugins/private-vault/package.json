@@ -1,0 +1,46 @@
+{
+  "name": "@personal-platform/private-vault",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "exports": {
+    ".": "./server.js",
+    "./browser": "./browser.js",
+    "./client": "./client.js"
+  },
+  "files": [
+    "server.js",
+    "protocol.js",
+    "client.js",
+    "index-tree.js",
+    "crypto.js",
+    "browser.js",
+    "file-action-panel.js",
+    "file-transfer.js",
+    "vault-page.js",
+    "idle-lock.js",
+    "messages.js",
+    "vault.css",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "demo": "node demo/server.js"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.0.1"
+  },
+  "peerDependencies": {
+    "cordis": "4.0.0-rc.13",
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "cordis": "4.0.0-rc.13",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vite": "8.3.8"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "@cordiss/system-load-widget-example",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "files": ["cordiss.plugin.json", "backend.mjs", "browser.mjs", "style.css", "README.md"]
+}

@@ -1,0 +1,89 @@
+.download-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-inline-size: 0;
+  min-block-size: 100%;
+}
+
+.download-toolbar,
+.download-toolbar-actions,
+.download-job-heading,
+.download-job-title small {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.download-toolbar-actions { margin-inline-start: auto; }
+.app-header-file-tools[data-toolbar='page'] .download-toolbar-actions { margin-inline-start: 0; }
+.download-toolbar { width: 100%; min-width: 0; }
+.download-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 0;
+  min-inline-size: 0;
+  min-block-size: 40px;
+  padding-inline: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+}
+.download-search:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.download-search svg { flex: none; }
+.download-search input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--foreground); font: inherit; }
+.download-filter select {
+  min-block-size: 36px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--surface);
+  color: var(--foreground);
+}
+
+.download-empty {
+  flex: 1 0 auto;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-block-size: 10rem;
+  color: var(--muted);
+}
+
+.download-empty svg,
+.download-job-heading > svg { color: var(--accent); }
+.download-empty p { margin-block: 8px 0; }
+.download-empty-hint, .download-source-status { color: var(--muted); font-size: .875rem; }
+.download-jobs { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.download-job {
+  display: grid;
+  gap: 10px;
+  min-inline-size: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--surface);
+}
+
+.download-job-heading > svg { flex: none; }
+.download-job-title { flex: 1; min-inline-size: 0; }
+.download-job-title strong { display: block; overflow-wrap: anywhere; }
+.download-job-title small { flex-wrap: wrap; color: var(--muted); }
+.download-job-title time { font-variant-numeric: tabular-nums; }
+.download-task-state { white-space: nowrap; font-size: .875rem; color: var(--muted); }
+.download-task-state[data-status="running"],
+.download-task-state[data-status="succeeded"] { color: var(--accent); }
+
+.download-sources { display: grid; margin: 0; gap: 6px; font-size: .875rem; color: var(--muted); }
+.download-sources dt { font-weight: 650; margin-block-end: 2px; }
+.download-sources dd { margin: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 42rem) {
+  .download-toolbar { flex-wrap: nowrap; }
+  .download-search { min-block-size: 44px; }
+  .download-filter select,
+  .download-toolbar button,
+  .download-job-heading :is(button, a) { min-block-size: 44px; }
+}

@@ -1,0 +1,44 @@
+.resource-cards {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+  align-content: start; gap: 10px; min-width: 0; margin: 0; padding: 0; list-style: none;
+}
+.resource-card { position: relative; min-width: 0; border: 1px solid var(--border); border-radius: var(--cordiss-card-border-radius); background: var(--surface); }
+.resource-card-main {
+  display: block; width: 100%; min-width: 0; padding: var(--cordiss-card-padding); border: 0; border-radius: inherit;
+  background: transparent; color: inherit; text-align: start; font: inherit;
+}
+button.resource-card-main { cursor: pointer; }
+button.resource-card-main:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.resource-card[data-has-actions] .resource-card-heading { padding-inline-end: calc(var(--card-action-count, 2) * (var(--cordiss-card-action-size) + var(--cordiss-card-action-gap))); }
+.resource-card-heading { display: flex; align-items: center; gap: 10px; min-height: var(--cordiss-card-heading-height); line-height: var(--cordiss-card-heading-height); min-width: 0; }
+.resource-card-icon { position: relative; display: inline-flex; flex: none; width: 20px; height: 20px; color: var(--accent); }
+.resource-card-icon svg { flex: none; }
+.resource-card-status { position: absolute; inset-inline-end: -2px; inset-block-end: -2px; box-sizing: border-box;
+  width: 8px; height: 8px; border: 1px solid var(--surface); border-radius: 50%; background: var(--muted); }
+.resource-card-status[data-tone='success'] { background: var(--success, #17875f); }
+.resource-card-status[data-tone='warning'] { background: var(--warning, #a66b0c); }
+.resource-card-status[data-tone='error'] { background: var(--destructive, #b42318); }
+.resource-card-heading strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9rem; font-weight: 650; }
+.resource-card-details { display: block; margin-block-start: var(--cordiss-card-detail-gap); color: var(--muted); font-size: .825rem; overflow-wrap: anywhere; }
+.resource-card-fields { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.resource-card-field { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.resource-card-field-label::after { content: ':'; }
+.resource-card-field-value { color: var(--foreground); }
+.resource-card-actions { position: absolute; inset-block-start: var(--cordiss-card-action-offset); inset-inline-end: var(--cordiss-card-action-offset); display: flex; align-items: center; height: var(--cordiss-card-action-size); }
+.resource-card-actions .cordiss-ui-actions { flex-wrap: nowrap; gap: 4px; }
+.resource-card-actions .cordiss-ui-actions > button[data-size='icon'] { width: var(--cordiss-card-action-size); height: var(--cordiss-card-action-size); min-height: var(--cordiss-card-action-size); padding: 0;
+  border: 1px solid transparent; border-radius: .625rem; background: transparent; color: var(--muted); }
+.resource-card-actions .cordiss-ui-actions > button[data-size='icon']:not(:disabled):hover { border-color: transparent; background: transparent; color: var(--accent); }
+.resource-card-actions .cordiss-ui-actions > button[data-size='icon']:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.resource-card-actions .cordiss-ui-actions > button[data-size='icon'] > svg { width: 20px; height: 20px; }
+@media (hover: hover) and (pointer: fine) {
+  .resource-card[data-actions-visibility='hover'] .resource-card-actions { opacity: 0; pointer-events: none; }
+  .resource-card[data-actions-visibility='hover']:is(:hover, :focus-within) .resource-card-actions,
+  .resource-card[data-actions-visibility='hover'] .resource-card-actions:has([data-state='open']) { opacity: 1; pointer-events: auto; }
+}
+@media (any-pointer: coarse) {
+  .resource-card[data-actions-visibility='hover'] .resource-card-actions { opacity: 1; pointer-events: auto; }
+}
+@media (max-width: 45rem), (hover: none), (pointer: coarse) {
+  .resource-card-actions .cordiss-ui-actions > button[data-size='icon'] { min-width: var(--cordiss-card-action-size); }
+}

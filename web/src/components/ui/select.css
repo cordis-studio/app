@@ -1,0 +1,56 @@
+.cordiss-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border, ButtonBorder);
+  border-radius: 8px;
+  background: var(--surface, Canvas);
+  color: var(--foreground, CanvasText);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.cordiss-select-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cordiss-select-trigger svg { flex: none; color: var(--muted, currentColor); }
+.cordiss-select-chevron { margin-inline-start: auto; }
+.cordiss-select-trigger:hover { border-color: var(--selected-border, var(--border)); }
+.cordiss-select-trigger:focus-visible, .cordiss-select-trigger[data-state='open'] { outline: 2px solid var(--focus, Highlight); outline-offset: 2px; }
+.cordiss-select-trigger:disabled { color: var(--disabled-foreground, GrayText); cursor: not-allowed; }
+.cordiss-select-content {
+  z-index: 80;
+  min-inline-size: var(--radix-select-trigger-width);
+  max-inline-size: min(24rem, calc(100vw - 24px));
+  max-block-size: min(var(--radix-select-content-available-height), 20rem);
+  overflow: hidden;
+  border: 1px solid var(--border, ButtonBorder);
+  border-radius: 9px;
+  background: var(--surface, Canvas);
+  color: var(--foreground, CanvasText);
+  box-shadow: 0 10px 30px rgb(28 43 65 / 12%);
+}
+.cordiss-select-options { padding: 5px; }
+.cordiss-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-block-size: 36px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  outline: none;
+  font-size: .875rem;
+  cursor: pointer;
+}
+.cordiss-select-option-icon { flex: none; }
+.cordiss-select-option:has(.cordiss-select-option-icon) { gap: 8px; }
+.cordiss-select-option-text { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cordiss-select-option[data-highlighted] { background: var(--hover, Highlight); }
+.cordiss-select-option[data-state='checked'] { color: var(--accent, Highlight); }
+.cordiss-select-option[data-disabled] { color: var(--disabled-foreground, GrayText); cursor: not-allowed; }
+@media (max-width: 45rem) {
+  .cordiss-select-trigger, .cordiss-select-option { min-block-size: 44px; }
+}

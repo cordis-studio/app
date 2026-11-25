@@ -1,0 +1,8 @@
+{
+  "name": "@personal-platform/proxy-services",
+  "version": "1.10.3",
+  "private": true,
+  "type": "module",
+  "files": ["cordiss.plugin.json", "dist", "LOCAL_PLATFORM.md", "macos-local-proxy.swift"],
+  "peerDependencies": { "@cordiss/plugin-sdk": "1.0.0" }
+}

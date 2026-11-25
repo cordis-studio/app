@@ -1,0 +1,31 @@
+.toolbar-search-control { display: inline-flex; flex: none; }
+.toolbar-search-placeholder { display: contents; }
+.toolbar-search-control .toolbar-button[data-filter-active='true'] { background: var(--selected); color: var(--accent); }
+.toolbar-search-popover[data-slot='popover-content'] { width: min(17rem, calc(100vw - 16px)); padding: 6px; }
+.toolbar-search-filters { display: flex; flex: 0 1 auto; align-items: center; min-width: 0; max-width: 42%; }
+.toolbar-search-filters .cordiss-select-trigger { max-width: 100%; }
+.app-header-search-row .toolbar-search-filters .cordiss-select-trigger { min-height: 36px; height: 36px; }
+.toolbar-search-popover .toolbar-search-filters { max-width: 100%; margin-block-start: 6px; }
+.cordiss-search-field {
+  display: flex; align-items: center; flex: 1 1 0; width: 100%; min-width: 0; min-height: 40px;
+  border: 1px solid var(--border); border-radius: var(--radius, 6px); background: var(--surface); color: var(--foreground);
+}
+.cordiss-search-field:focus-within { border-color: var(--focus); }
+.app-header-search-row .cordiss-search-field { box-sizing: border-box; height: 36px; min-height: 36px; }
+.app-header-search-row .cordiss-search-field > :is(input, button) { height: 100%; min-height: 0; }
+.cordiss-search-field > svg { flex: none; margin-inline-start: 10px; color: var(--muted); }
+.app-header-search-row .cordiss-search-field > svg { margin-inline-start: 8px; }
+.cordiss-search-field > input {
+  flex: 1; width: 100%; min-width: 0; min-height: 36px; padding-inline: 10px 6px;
+  border: 0; outline: 0; background: transparent; color: var(--foreground); font: inherit;
+}
+.cordiss-search-field > input::-webkit-search-cancel-button { display: none; }
+.cordiss-search-field > button { flex: none; }
+.cordiss-search-field > button:not(:disabled):hover { background: transparent; color: var(--accent); }
+@media (max-width: 45rem) {
+  .cordiss-search-field, .cordiss-search-field > input, .cordiss-search-field > button { min-height: 44px; }
+  .cordiss-search-field > button { width: 44px; }
+  .app-header-search-row .cordiss-search-field > svg { margin-inline-start: 12px; }
+  .app-header-search-row .cordiss-search-field { height: 44px; min-height: 44px; }
+  .app-header-search-row .toolbar-search-filters .cordiss-select-trigger { min-height: 44px; height: 44px; }
+}

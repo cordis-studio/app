@@ -1,0 +1,24 @@
+{
+  "name": "@personal-platform/ai-client",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "cordiss": "./bin/cordiss.mjs",
+    "cordiss-mcp": "./bin/mcp.mjs"
+  },
+  "exports": "./src/client.mjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@personal-platform/action-protocol": "1.0.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

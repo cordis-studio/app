@@ -1,0 +1,7 @@
+export { createStorageService } from './storage.js'
+export { acquireStorageRuntimeLocks, createStorageRuntime, prepareStorageDataDirectory } from './runtime.js'
+export { openStoreDirectory as acquireDataDirectoryLock } from './disk.js'
+export { createTaskService } from './tasks.js'
+export { ServiceError } from './access.js'
+export { storageProtocolVersion, taskProtocolVersion } from './protocol.js'
+export { createVaultStorageProvider } from './vault-storage.js'

@@ -1,0 +1,32 @@
+.workspace-notification {
+  position: fixed;
+  z-index: 60;
+  inset-inline-end: max(16px, env(safe-area-inset-right));
+  inset-block-end: max(16px, env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-inline-size: min(26rem, calc(100vw - 32px));
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
+  overflow-wrap: anywhere;
+}
+
+.workspace-notification > svg { color: var(--accent); flex: none; }
+.workspace-notification[data-kind="error"] > svg { color: var(--destructive, #ad2727); }
+.workspace-notification[data-placement="top"] {
+  inset-inline: 16px;
+  inset-block-start: calc(64px + env(safe-area-inset-top));
+  inset-block-end: auto;
+  margin-inline: auto;
+}
+
+@media (max-width: 45rem) {
+  .workspace-notification[data-placement="bottom-end"] {
+    inset-block-end: calc(72px + env(safe-area-inset-bottom));
+  }
+}

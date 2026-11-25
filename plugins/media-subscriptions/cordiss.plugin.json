@@ -1,0 +1,17 @@
+{
+  "id": "media-subscriptions",
+  "version": "0.2.2",
+  "sdkVersion": "1.0.0",
+  "entries": { "backend": "dist/backend.mjs", "browser": "dist/browser.mjs", "styles": ["dist/style.css"] },
+  "permissions": ["storage:access"],
+  "provides": { "media-sources": "1.0.0" },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "feedUrl": { "type": "string", "title": "RSS / Atom 订阅地址", "maxLength": 2048, "default": "" },
+      "refreshMinutes": { "type": "integer", "title": "刷新间隔（分钟）", "minimum": 1, "maximum": 720, "default": 15 }
+    },
+    "required": ["feedUrl", "refreshMinutes"],
+    "additionalProperties": false
+  }
+}

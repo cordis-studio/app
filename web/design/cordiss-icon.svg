@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="tile" x1="65" y1="15" x2="430" y2="505" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#205f50"/>
+      <stop offset=".48" stop-color="#143d34"/>
+      <stop offset="1" stop-color="#091f1e"/>
+    </linearGradient>
+    <radialGradient id="light" cx="116" cy="56" r="380" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#78e4b9" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#78e4b9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="upper" x1="353" y1="139" x2="190" y2="280" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f3ffef"/>
+      <stop offset="1" stop-color="#a9f2cc"/>
+    </linearGradient>
+    <linearGradient id="lower" x1="358" y1="268" x2="170" y2="398" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#76e5b5"/>
+      <stop offset="1" stop-color="#b1f7cd"/>
+    </linearGradient>
+    <clipPath id="fold">
+      <path d="M0 0H512V226H282l-52 60H0Z"/>
+    </clipPath>
+    <path id="ribbon" d="M354 136H210a60 60 0 0 0 0 120h92a60 60 0 0 1 0 120H158"/>
+  </defs>
+  <path d="M0 0h512v512H0z" fill="url(#tile)"/>
+  <path d="M0 0h512v512H0z" fill="url(#light)"/>
+  <g fill="none" stroke-width="62" stroke-linecap="round">
+    <use href="#ribbon" transform="translate(0 10)" stroke="#09281f" opacity=".78"/>
+    <use href="#ribbon" stroke="url(#lower)"/>
+    <use href="#ribbon" stroke="url(#upper)" clip-path="url(#fold)"/>
+  </g>
+</svg>

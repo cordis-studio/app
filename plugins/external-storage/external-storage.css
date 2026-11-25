@@ -1,0 +1,57 @@
+.external-storage-page { gap: 24px; max-inline-size: 72rem; }
+.external-storage-workspace { display: flex; flex-direction: column; min-block-size: 100%; }
+.external-storage-workspace > .storage-files { flex: 1 1 auto; min-block-size: 0; }
+.external-storage-capacity { flex-wrap: nowrap; gap: 8px; margin-block-start: 12px; }
+.external-storage-capacity-meter { position: relative; flex: 1 1 0; min-inline-size: 0; min-block-size: 28px;
+  border-radius: 8px; color: var(--foreground); }
+.external-storage-capacity .external-storage-capacity-meter progress { position: absolute; inset: 0; width: 100%; height: 100%;
+  appearance: none; -webkit-appearance: none; border: 0; border-radius: inherit; overflow: hidden;
+  background: var(--border); color: var(--accent); accent-color: var(--accent); }
+.external-storage-capacity progress::-webkit-progress-bar { border-radius: 8px; background: var(--border); }
+.external-storage-capacity progress::-webkit-progress-value { border-radius: 8px 0 0 8px; background: var(--accent); }
+.external-storage-capacity progress::-moz-progress-bar { border-radius: 8px 0 0 8px; background: var(--accent); }
+.external-storage-capacity-meter small { position: relative; display: block; padding: 5px 8px; text-align: end;
+  font-size: .75rem; font-weight: 600; line-height: 18px; overflow-wrap: anywhere; }
+.external-storage-capacity-meter progress + small { background: linear-gradient(to right, var(--surface) 0 var(--capacity-fill),
+  var(--foreground) var(--capacity-fill) 100%); background-clip: text; -webkit-background-clip: text;
+  color: transparent; -webkit-text-fill-color: transparent; }
+@media (forced-colors: active) {
+  .external-storage-capacity .external-storage-capacity-meter progress { appearance: none; -webkit-appearance: none;
+    forced-color-adjust: none; border: 1px solid CanvasText; background: Canvas; color: Highlight; }
+  .external-storage-capacity progress::-webkit-progress-bar { background: Canvas; }
+  .external-storage-capacity progress::-webkit-progress-value { background: Highlight; }
+  .external-storage-capacity progress::-moz-progress-bar { background: Highlight; }
+  .external-storage-capacity-meter progress + small { background: none; color: CanvasText; -webkit-text-fill-color: CanvasText; }
+  .external-storage-capacity-meter small span { background: Canvas; color: CanvasText; forced-color-adjust: none; }
+}
+.external-storage-capacity-loading { display: block; margin: 6px 8px 6px auto; animation: external-capacity-spin 1s linear infinite; }
+@keyframes external-capacity-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .external-storage-capacity-loading { animation: none; } }
+.external-storage-heading,
+.external-storage-file,
+.external-storage-notice,
+.external-storage-path { display: flex; align-items: center; gap: 8px; }
+.external-storage-heading { margin: 0 0 12px; font-size: 1rem; }
+.external-storage-heading svg, .external-storage-source > svg, .external-storage-empty > svg { color: var(--accent); flex: none; }
+.external-storage-source-grid { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 10px; }
+.external-storage-source {
+  width: 100%; height: 100%; min-height: 56px; padding: 12px; display: flex; align-items: center; gap: 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground);
+  font: inherit; text-align: start; text-decoration: none; cursor: pointer;
+}
+.external-storage-source span { flex: 1; overflow-wrap: anywhere; }
+.external-storage-source small { display: block; color: var(--muted); font-size: .75rem; }
+.external-storage-source:hover, .external-storage-source[aria-pressed="true"] { border-color: var(--accent); background: var(--selected); }
+.external-storage-empty { min-height: 124px; display: grid; justify-items: center; align-content: center; gap: 6px; padding: 16px; text-align: center; border: 1px dashed var(--border); border-radius: 8px; }
+.external-storage-empty p { margin: 0; color: var(--muted); }
+.external-storage-path { flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+.external-storage-actions, .external-storage-import-progress { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.external-storage-import-progress { padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.external-storage-import-progress .cordiss-ui-field { flex: 1 1 12rem; }
+.external-storage-filename { margin: 0 0 8px; overflow-wrap: anywhere; font-weight: 600; }
+.external-storage-import-folders { display: grid; gap: 4px; margin: 10px 0 0; padding: 0; list-style: none; }
+.external-storage-import-folders button { width: 100%; justify-content: flex-start; }
+@media (max-width: 45rem) {
+  .external-storage-capacity .field-help-trigger { width: 44px; height: 44px; }
+  .external-storage-import-folders button, .external-storage-actions :is(button, a) { min-height: 44px; }
+}

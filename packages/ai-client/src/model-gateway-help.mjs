@@ -1,0 +1,63 @@
+// Offline usage metadata for clients. Keep in step with the model gateway's
+// registered routes and docs/model-service-bridge.md; this performs no calls.
+export const modelGatewayHelp = Object.freeze({
+  schemaVersion: 1,
+  basePath: '/v1/plugins/model-services/v1',
+  baseUrl: 'Append basePath to the actual CordisS origin; host and port depend on the installation.',
+  authentication: {
+    credential: 'A model-services access key, not a provider key or a CordisS actions API key.',
+    defaultHeader: 'Authorization: Bearer <MODEL_GATEWAY_KEY>',
+    alternatives: [
+      { route: '/messages', header: 'x-api-key: <MODEL_GATEWAY_KEY>' },
+      { prefix: '/v1/plugins/model-services/v1beta', header: 'x-goog-api-key: <MODEL_GATEWAY_KEY>' },
+    ],
+    setup: 'An administrator enables the upstream and user. An enabled user can create an access key in Model services → Access keys; the full key is shown once.',
+  },
+  discovery: [
+    { method: 'GET', path: '/models', note: 'Enabled and authorized standard models; excludes PixAI and Fish Audio website-plan speech. Inclusion does not guarantee every API capability.' },
+    { method: 'GET', path: '/pixai/models', note: 'Authorized configured PixAI models and capabilities.' },
+    { method: 'GET', path: '/audio/speech/models', note: 'Authorized asynchronous website-plan speech models.' },
+    { method: 'GET', path: '/fish-mcp/models', note: 'Authorized Fish website-plan transcription, image and video models.' },
+    { method: 'GET', path: '/deepseek/tools', note: 'Authorized DeepSeek standalone tools; these are not model IDs.' },
+    { method: 'GET', path: '/bridge/capabilities', note: 'Implemented unified capability and adapter types; actual availability depends on configured upstreams and permissions.' },
+  ],
+  modelRouting: {
+    duplicateNames: 'The same model ID can be configured on multiple upstreams. The unqualified ID uses the first enabled upstream that supports the requested capability.',
+    providerQualifiedId: 'For Responses, Chat Completions, Messages, Embeddings and JSON image generation use cordiss:<upstream-routing-key>:<original-model-id> to select an upstream; the provider receives the original ID.',
+    discovery: 'When a standard model appears on multiple enabled upstreams, GET /models returns the original ID and authorized provider-qualified IDs.',
+    permissions: 'A raw model ID allows matching providers; a provider-qualified ID restricts access to that provider.',
+  },
+  routes: [
+    { capability: 'chat', method: 'POST', path: '/chat/completions' },
+    { capability: 'responses', method: 'POST', path: '/responses' },
+    { capability: 'messages', method: 'POST', path: '/messages' },
+    { capability: 'embeddings', method: 'POST', path: '/embeddings' },
+    { capability: 'images', method: 'POST', paths: ['/images/generations', '/images/edits'] },
+    { capability: 'video', method: 'POST', path: '/videos', followup: ['GET /videos/{id}', 'GET /videos/{id}/content'] },
+    { capability: 'audio', method: 'POST', paths: ['/audio/speech', '/audio/transcriptions', '/audio/translations'] },
+    { capability: 'unified_bridge', method: 'POST', path: '/bridge', note: 'Supports text_to_speech, speech_to_text, text_recognition, web_search and web_fetch. File input uses JSON base64 or multipart request + file.' },
+    { capability: 'fish_native_tts', method: 'POST', path: '/fish/tts' },
+    { capability: 'deepseek_tools', method: 'POST', paths: ['/deepseek/search', '/deepseek/fetch', '/deepseek/ocr', '/deepseek/asr', '/deepseek/tts'],
+      note: 'Native DeepSeek JSON or multipart formats; access is checked against each deepseek-tool-* identifier and tool-request quota.' },
+    { capability: 'fish_website_speech', method: 'POST', path: '/audio/speech/tasks', followup: ['GET /audio/speech/tasks/{id}', 'GET /audio/speech/tasks/{id}/clips/{index}'] },
+    { capability: 'fish_website_transcription', method: 'POST', paths: ['/fish-mcp/transcriptions', '/audio/transcriptions', '/bridge'],
+      note: 'Website-plan ASR models use fish-mcp-asr-* IDs. The native route accepts an HTTPS audio_url; the other routes accept audio uploads.' },
+    { capability: 'fish_website_media', method: 'POST', paths: ['/fish-mcp/media/model-info', '/fish-mcp/uploads', '/fish-mcp/media/estimates', '/fish-mcp/media/tasks'],
+      followup: ['GET /fish-mcp/media/tasks/{id}', 'GET /fish-mcp/media/tasks/{id}/files/{index}'],
+      note: 'Estimate first, then submit the same request with its quote and an idempotency key. Source inputs are uploaded with X-Model and X-Media-Kind headers.' },
+    { capability: 'pixai_tasks', method: 'POST', paths: ['/pixai/image/create', '/pixai/frame-video/create', '/pixai/reference-video/create'], followup: ['GET /pixai/tasks', 'GET /pixai/tasks/{id}', 'GET /pixai/tasks/{id}/media'] },
+    { capability: 'gemini', prefix: '/v1/plugins/model-services/v1beta', paths: ['GET /models', 'POST /models/{model}:generateContent', 'POST /models/{model}:streamGenerateContent', 'POST /models/{model}:countTokens'] },
+  ],
+  examples: {
+    listModels: { method: 'GET', path: '/models', authorization: 'Bearer <MODEL_GATEWAY_KEY>' },
+    chat: { method: 'POST', path: '/chat/completions', authorization: 'Bearer <MODEL_GATEWAY_KEY>',
+      contentType: 'application/json', body: { model: 'YOUR_MODEL_ID', messages: [{ role: 'user', content: 'Hello' }], max_tokens: 256 } },
+  },
+  limitations: [
+    'A configured model, its per-capability upstream, user/model permissions and quota must all allow the request.',
+    'Platform quotas are not a provider billing balance or spending limit.',
+    'Only documented capabilities and adapters are converted by /bridge; provider-native routes remain available.',
+    'Do not blindly retry an interrupted generation; the provider may already have accepted it.',
+  ],
+  references: ['plugins/model-services/README.md', 'docs/model-service-bridge.md', 'docs/deepseek-gateway-tools.md', 'docs/pixai-model-services.md', 'docs/fish-mcp-speech.md', 'docs/fish-mcp-media.md'],
+})

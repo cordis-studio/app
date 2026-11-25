@@ -1,0 +1,8 @@
+{
+  "name": "@personal-platform/service-health",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "files": ["cordiss.plugin.json", "dist"],
+  "peerDependencies": { "@cordiss/plugin-sdk": "1.0.0" }
+}

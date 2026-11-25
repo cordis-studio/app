@@ -1,0 +1,13 @@
+.drive-location-avatar { position: relative; display: inline-flex; flex: none; width: 20px; height: 20px; overflow: visible; color: inherit; }
+.list-entry .drive-location-avatar { overflow: visible; }
+.drive-location-avatar .cordiss-ui-avatar { width: 20px; height: 20px; overflow: visible; }
+.storage-breadcrumbs .drive-location-avatar.storage-home-icon { width: 20px; height: 20px; overflow: visible; }
+.storage-breadcrumbs .drive-location-avatar > svg { width: 20px; height: 20px; color: var(--accent); }
+.storage-breadcrumbs .drive-location-avatar-brand svg { width: 10px; height: 10px; color: var(--accent); }
+.drive-location-avatar .cordiss-ui-avatar__status { inset-block-start: -2px; inset-block-end: auto; }
+.drive-location-avatar-brand { position: absolute; inset-inline-end: -3px; inset-block-end: -3px; display: grid;
+  place-items: center; width: 12px; height: 12px; border-radius: 50%; background: var(--surface); color: var(--accent); }
+.drive-location-avatar-status { position: absolute; inset-inline-end: -2px; inset-block-start: -2px; box-sizing: border-box;
+  width: 8px; height: 8px; border: 1px solid var(--surface); border-radius: 50%; background: var(--muted); }
+.drive-location-avatar-status[data-tone='success'] { background: var(--success, #17875f); }
+.drive-location-avatar-status[data-tone='error'] { background: var(--destructive, #b42318); }

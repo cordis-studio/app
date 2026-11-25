@@ -1,0 +1,20 @@
+.service-health-page { display: grid; gap: 14px; min-width: 0; }
+.service-health-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.service-health-toolbar > strong { flex: 1 1 9rem; }
+.service-health-toolbar select { min-height: 37px; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; padding-inline: 9px; color: var(--foreground); font: inherit; }
+.service-health-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 10px; padding: 0; margin: 0; list-style: none; }
+.service-health-card { padding: var(--cordiss-card-padding, 14px); border: 1px solid var(--border); background: var(--surface); border-radius: var(--cordiss-card-border-radius, 10px); min-width: 0; }
+.service-health-card header { display: flex; align-items: center; gap: 8px; }
+.service-health-card header svg { flex: none; color: var(--accent); }
+.service-health-card h2 { flex: 1; margin: 0; font-size: .95rem; overflow-wrap: anywhere; }
+.service-health-card dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 8px; padding-top: 10px; margin: 10px 0 0; border-top: 1px solid var(--border); }
+.service-health-card dt { font-size: .75rem; color: var(--muted); }
+.service-health-card dd { font-weight: 600; margin: 3px 0 0; overflow-wrap: anywhere; }
+.service-health-card dl > div:last-child { grid-column: 1 / -1; }
+.service-health-state { border-radius: 5px; background: var(--subtle); padding: 4px 7px; color: var(--muted); font-size: .75rem; white-space: nowrap; }
+.service-health-state[data-state="healthy"] { color: var(--accent); background: var(--selected); }
+.service-health-state:is([data-state="unhealthy"], [data-state="timeout"], [data-state="offline"]) { color: var(--destructive, #ad2727); }
+.service-health-empty { display: grid; place-content: center; justify-items: center; gap: 8px; min-height: 160px; padding: 16px; text-align: center; border: 1px dashed var(--border); border-radius: 8px; }
+.service-health-empty svg { color: var(--accent); }
+.service-health-empty p { color: var(--muted); margin: 0; }
+@media (max-width: 45rem) { .service-health-toolbar :is(button, select) { min-height: 44px; } }

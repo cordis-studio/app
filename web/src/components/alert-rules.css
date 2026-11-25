@@ -1,0 +1,32 @@
+.alert-rules-panel, .alert-rule-form { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.alert-rules-toolbar { display: flex; justify-content: flex-end; flex: none; padding-bottom: 8px; }
+.alert-rules-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.alert-rules-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); align-content: start; gap: 12px; list-style: none; padding: 0; margin: 0; }
+.alert-rule-card { position: relative; display: flex; flex-direction: column; gap: var(--cordiss-card-detail-gap); min-width: 0; padding: var(--cordiss-card-padding); border: 1px solid var(--border); border-radius: var(--cordiss-card-border-radius); background: var(--surface); }
+.alert-rule-heading { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: var(--cordiss-card-heading-height); padding-inline-end: calc(2 * (var(--cordiss-card-action-size) + var(--cordiss-card-action-gap))); }
+.alert-rule-heading > svg { flex: none; color: var(--accent); }
+.alert-rule-name { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--foreground); font: inherit; font-weight: 650; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.alert-rule-name:hover { color: var(--accent); }
+.alert-rule-name:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: var(--radius); }
+.alert-rule-actions { position: absolute; inset-block-start: var(--cordiss-card-action-offset); inset-inline-end: var(--cordiss-card-action-offset); display: flex; align-items: center; flex: none; gap: 4px; }
+.alert-rule-content { display: grid; min-width: 0; gap: 5px; overflow-wrap: anywhere; }
+.alert-rule-content span, .alert-rule-content small { color: var(--muted); font-size: .875rem; }
+.alert-rule-content small { color: var(--destructive); }
+@media (hover: hover) and (pointer: fine) {
+  .alert-rule-actions { opacity: 0; pointer-events: none; }
+  .alert-rule-card:is(:hover, :focus-within, :has(.alert-rule-actions [data-state='open'])) .alert-rule-actions { opacity: 1; pointer-events: auto; }
+}
+@media (hover: none), (pointer: coarse) {
+  .alert-rule-actions [data-size='icon'] { width: 44px; min-height: 44px; }
+}
+@media (any-pointer: coarse) {
+  .alert-rule-actions { opacity: 1; pointer-events: auto; }
+  .alert-rule-actions [data-size='icon'] { width: 44px; min-height: 44px; }
+}
+.alert-rules-empty { color: var(--muted); }
+.alert-rule-form > fieldset { flex: 1; min-height: 0; overflow: auto; border: 0; padding: 0; margin: 0; }
+.alert-rule-form > fieldset > .settings-row:first-child { padding-block-start: 0; }
+.alert-rule-form .settings-row[data-layout='stacked'] .settings-row-controls { flex-direction: column; align-items: stretch; gap: 8px; }
+.alert-script-input { display: block; width: 100%; min-height: 12rem; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--foreground); font: .875rem/1.5 ui-monospace, monospace; resize: vertical; }
+.alert-test-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding-block: 16px; }
+.alert-test-result { margin: 0 0 12px; color: var(--muted); }

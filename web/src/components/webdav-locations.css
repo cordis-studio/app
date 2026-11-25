@@ -1,0 +1,37 @@
+.webdav-location-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.webdav-location-heading .settings-navigation-label { flex: 1; min-width: 0; }
+.webdav-location-heading .toolbar-button { width: 32px; height: 32px; }
+.webdav-location-entry { display: flex; align-items: center; min-width: 0; border-radius: 7px; }
+.webdav-location-entry:hover { background: var(--hover); }
+.webdav-location-entry:has(> .list-entry[aria-current='page']) { background: var(--selected); }
+.webdav-location-entry > .list-entry { flex: 1; min-width: 0; }
+.webdav-location-entry > .list-entry:is(:hover, [aria-current='page']) { background: transparent; }
+.webdav-location-more { width: 32px; height: 32px; }
+.webdav-location-entry .webdav-location-more:not(:disabled):is(:hover, :active),
+.webdav-location-entry .webdav-location-more[aria-expanded='true'] { border-color: transparent; background: transparent; color: var(--accent); }
+[data-radix-popper-content-wrapper]:has(> .webdav-location-tooltip) { pointer-events: none; }
+.webdav-location-menu { display: grid; gap: 2px; width: max-content; min-width: 11rem; max-width: calc(100vw - 24px); padding: 6px; }
+.webdav-location-menu button { justify-content: flex-start; }
+.location-editor { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
+.location-editor-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 4px calc(24px + env(safe-area-inset-bottom)); }
+.location-authorization { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.cloud-backup-plans { display: grid; gap: 8px; margin: 20px 0 0; padding: 0; list-style: none; }
+.cloud-backup-plans > li { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); padding: 8px 0; }
+.cloud-backup-plans > li > div:first-child { display: grid; min-width: 0; gap: 4px; }
+.cloud-backup-plans > li span { color: var(--muted); font-size: .85rem; }
+.cloud-backup-actions { display: flex; flex: none; gap: 4px; }
+.webdav-form fieldset { display: grid; gap: 16px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.webdav-form label { display: grid; gap: 6px; min-width: 0; }
+.webdav-form label > span { display: flex; align-items: center; gap: 8px; font-size: .875rem; font-weight: 600; }
+.webdav-form label svg { width: 16px; height: 16px; color: var(--accent); flex: none; }
+.webdav-form .webdav-field { display: grid; gap: 6px; min-width: 0; }
+.webdav-form .webdav-field-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.webdav-form .webdav-field-heading label { display: flex; align-items: center; gap: 8px; font-size: .875rem; font-weight: 600; }
+.webdav-form input { width: 100%; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground); font: inherit; }
+.webdav-form input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.webdav-http-warning { margin: 0; color: var(--muted); font-size: .875rem; }
+.webdav-remove-name { font-weight: 650; overflow-wrap: anywhere; }
+@media (max-width: 45rem), (any-pointer: coarse) {
+  .webdav-location-heading .toolbar-button, .webdav-location-more { width: 44px; height: 44px; opacity: 1; pointer-events: auto; }
+  .webdav-location-menu button { min-height: 44px; }
+}

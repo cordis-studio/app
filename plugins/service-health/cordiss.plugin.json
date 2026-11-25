@@ -1,0 +1,23 @@
+{
+  "id": "service-health",
+  "version": "0.1.1",
+  "sdkVersion": "1.0.0",
+  "entries": {
+    "backend": "dist/backend.mjs",
+    "browser": "dist/browser.mjs",
+    "styles": ["dist/style.css"]
+  },
+  "permissions": ["device:read"],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "localEnabled": { "type": "boolean", "title": "监测本机服务", "default": false },
+      "localLabel": { "type": "string", "title": "本机服务名称", "minLength": 1, "maxLength": 60, "default": "Local service" },
+      "localPort": { "type": "integer", "title": "本机服务端口", "minimum": 1, "maximum": 65535, "default": 11434 },
+      "localPath": { "type": "string", "title": "检查路径", "description": "例如 /health。本机检查使用 127.0.0.1。", "minLength": 1, "maxLength": 160, "default": "/" },
+      "intervalSeconds": { "type": "integer", "title": "前台刷新间隔（秒）", "minimum": 15, "maximum": 300, "default": 30 }
+    },
+    "required": ["localEnabled", "localLabel", "localPort", "localPath", "intervalSeconds"],
+    "additionalProperties": false
+  }
+}

@@ -1,0 +1,7 @@
+.field-help-trigger { display: inline-grid; flex: none; place-items: center; width: 28px; height: 28px; padding: 0;
+  border: 0; border-radius: var(--radius); background: transparent; color: var(--muted); cursor: pointer; }
+.field-help-trigger:hover { background: var(--hover); color: var(--accent); }
+.field-help-trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.field-help-content[data-slot='popover-content'] { width: min(20rem, calc(100vw - 24px)); padding: 8px 10px;
+  color: var(--muted); font-size: .875rem; line-height: 1.4; }
+@media (hover: none), (pointer: coarse) { .field-help-trigger { width: 44px; height: 44px; } }

@@ -1,0 +1,76 @@
+:root {
+  --motion-control: 120ms;
+  --motion-entry: 160ms;
+  --motion-panel: 220ms;
+  --motion-easing: cubic-bezier(.25, .1, .25, 1);
+  --motion-distance: 4px;
+}
+
+@keyframes cordiss-enter {
+  from {
+    opacity: .88;
+    transform: translateY(calc(-1 * var(--motion-distance)));
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(.app-main, .page-heading, .settings-navigation-group),
+  :where(.activity-popover:not([hidden]), [data-slot="popover-content"][data-state="open"]),
+  :where([data-slot="tabs-content"][data-state="active"]) {
+    animation: cordiss-enter var(--motion-entry) var(--motion-easing);
+  }
+
+  :where([data-slot="button"], [data-slot="tabs-trigger"], .activity-tool, .activity-bottom-link, .list-entry) {
+    transition: background-color var(--motion-control) var(--motion-easing),
+      border-color var(--motion-control) var(--motion-easing),
+      color var(--motion-control) var(--motion-easing);
+  }
+
+  [data-slot="tabs-trigger"]::after {
+    transition: opacity var(--motion-control) var(--motion-easing);
+  }
+
+  @media (width > 45rem) {
+    .app-shell {
+      transition: grid-template-columns var(--motion-panel) var(--motion-easing);
+    }
+
+    .app-shell:has(.list-resize:active) {
+      transition: none;
+    }
+
+    .workspace-list .list-heading {
+      overflow: clip;
+    }
+
+    .workspace-list .list-entries {
+      overflow-x: hidden;
+    }
+  }
+
+  @supports (transition-behavior: allow-discrete) {
+    .workspace-list {
+      transition: opacity var(--motion-entry) var(--motion-easing),
+        display var(--motion-entry) allow-discrete;
+    }
+
+    .workspace-list[hidden] {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    @starting-style {
+      .workspace-list:not([hidden]) {
+        opacity: 0;
+      }
+    }
+
+
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where([data-slot="button"], [data-slot="tabs-trigger"]), [data-slot="tabs-trigger"]::after {
+    transition: none;
+  }
+}

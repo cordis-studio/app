@@ -1,0 +1,7 @@
+.cordiss-radio-buttons { display: inline-flex; flex-wrap: wrap; align-items: stretch; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: .625rem; background: var(--surface); }
+.cordiss-radio-button { min-height: 30px; padding: 0 12px; border: 1px solid transparent; border-radius: .4rem; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+.cordiss-radio-button:hover:not(:disabled) { background: var(--hover); color: var(--foreground); }
+.cordiss-radio-button[data-state='checked'] { border-color: var(--border); background: var(--selected); color: var(--accent); }
+.cordiss-radio-button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.cordiss-radio-button:disabled { opacity: .5; cursor: not-allowed; }
+@media (max-width: 45rem), (pointer: coarse) { .cordiss-radio-button { min-height: 44px; } }

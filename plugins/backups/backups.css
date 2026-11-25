@@ -1,0 +1,198 @@
+.cordiss-backups {
+  display: flex;
+  min-width: 0;
+  min-height: 100%;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cordiss-backups-toolbar,
+.cordiss-backups-error,
+.cordiss-backups-folder-path,
+.cordiss-backups-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cordiss-backups-search {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 11px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+}
+
+.cordiss-backups-toolbar { width: 100%; }
+.cordiss-backups-toolbar button[data-size='icon'] { width: 40px; min-height: 40px; }
+
+.cordiss-backups-search > input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  color: var(--foreground);
+  outline: none;
+}
+
+.cordiss-backups-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.cordiss-backups-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+}
+
+.cordiss-backups-progress > .cordiss-ui-field { flex: 1 1 12rem; }
+
+.cordiss-backups-restored { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.cordiss-backups-restored > strong { overflow-wrap: anywhere; }
+.cordiss-backups-restore-name { display: grid; gap: 6px; margin-bottom: 12px; }
+.cordiss-backups-restore-name input {
+  min-height: 40px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--surface);
+  color: var(--foreground);
+}
+
+.cordiss-backups-archives,
+.cordiss-backups-folders {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cordiss-backups-archives > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.cordiss-backups-type,
+.cordiss-backups-empty > svg {
+  color: var(--accent);
+}
+
+.cordiss-backups-label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.cordiss-backups-label > .cordiss-backups-archive-name {
+  min-width: 0;
+  width: fit-content;
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding-inline: 4px;
+  justify-content: flex-start;
+  color: var(--accent);
+}
+
+.cordiss-backups-archive-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.cordiss-backups-label > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: .8125rem;
+}
+
+.cordiss-backups-empty {
+  display: grid;
+  min-height: 12rem;
+  flex: 1;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.cordiss-backups-empty > p,
+.cordiss-backups-muted {
+  margin: 0;
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.cordiss-backups-folder-path {
+  min-height: 36px;
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+
+.cordiss-backups-folders > li > button {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.cordiss-backups-contents { display: grid; gap: 10px; }
+.cordiss-backups-contents .cordiss-backups-folder-path { margin: 0; }
+.cordiss-backups-contents-list { display: grid; list-style: none; margin: 0; padding: 0; }
+.cordiss-backups-contents-list > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 44px;
+  gap: 8px;
+  padding: 7px 3px;
+  border-bottom: 1px solid var(--border);
+}
+.cordiss-backups-contents-list > li > svg { color: var(--accent); }
+.cordiss-backups-contents-list > li > div { min-width: 0; }
+.cordiss-backups-contents-list strong,
+.cordiss-backups-contents-list button,
+.cordiss-backups-contents-list small { overflow-wrap: anywhere; }
+.cordiss-backups-contents-list strong { font-weight: 500; }
+.cordiss-backups-contents-list button {
+  min-height: 36px;
+  height: auto;
+  max-width: 100%;
+  justify-content: flex-start;
+  text-align: start;
+  white-space: normal;
+  padding-inline: 4px;
+  color: var(--accent);
+}
+.cordiss-backups-contents-list small { display: block; }
+.cordiss-backups-content-meta { display: grid; gap: 3px; text-align: end; }
+.cordiss-backups-content-meta,
+.cordiss-backups-contents-list small { color: var(--muted); font-size: .75rem; }
+
+@media (max-width: 45rem) {
+  .cordiss-backups-search > input,
+  .cordiss-backups-toolbar button,
+  .cordiss-backups-actions :is(button, a),
+  .cordiss-backups-folders button,
+  .cordiss-backups-restore-name input,
+  .cordiss-backups-label > .cordiss-backups-archive-name,
+  .cordiss-backups-contents-list button {
+    min-height: 44px;
+  }
+}

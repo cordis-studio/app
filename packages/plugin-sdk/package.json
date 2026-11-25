@@ -1,0 +1,68 @@
+{
+  "name": "@cordiss/plugin-sdk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0 <23"
+  },
+  "workspaces": [
+    "example"
+  ],
+  "exports": {
+    ".": "./sdk/manifest.mjs",
+    "./browser": "./sdk/browser.mjs",
+    "./i18n": "./shared/i18n.mjs",
+    "./server": "./server/definition.mjs",
+    "./react": "./shared/react.mjs",
+    "./jsx-runtime": "./shared/jsx-runtime.mjs",
+    "./jsx-dev-runtime": "./shared/jsx-dev-runtime.mjs",
+    "./react-dom": "./shared/react-dom.mjs",
+    "./react-dom/client": "./shared/react-dom-client.mjs",
+    "./ui": {
+      "types": "./shared/ui.d.mts"
+    },
+    "./host/browser": "./browser/registry.mjs",
+    "./host/i18n": "./browser/i18n.mjs",
+    "./host/react": "./host/react-bindings.mjs",
+    "./host/server": "./server/runtime.mjs",
+    "./host/local": "./host/local-catalog.mjs",
+    "./host/loader": "./host/browser-loader.mjs",
+    "./host/ui": "./shared/create-ui.mjs",
+    "./build": "./host/vite.mjs",
+    "./host/ui.css": "./shared/ui.css",
+    "./host/dev-server": "./host/dev-server.mjs",
+    "./host/dev-browser": "./host/dev-browser.mjs",
+    "./host/dev-build": "./host/dev-build.mjs"
+  },
+  "files": [
+    "sdk",
+    "shared",
+    "browser",
+    "server",
+    "host",
+    "INTEGRATION.md",
+    "DEV-HMR.md"
+  ],
+  "scripts": {
+    "build": "npm run build -w @cordiss/example-plugin && vite build --config test/fixture/vite.config.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node --test test/fixture/browser-e2e.mjs test/fixture/schema-form.test.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:hmr": "node --test test/fixture/hmr-e2e.mjs"
+  },
+  "peerDependencies": {
+    "cordis": "4.0.0-rc.13",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "playwright": "1.65.1",
+    "react-router-dom": "7.18.5",
+    "typescript": "6.0.3",
+    "vite": "8.3.8"
+  }
+}

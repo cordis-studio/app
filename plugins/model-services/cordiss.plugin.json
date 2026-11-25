@@ -1,0 +1,52 @@
+{
+  "id": "model-services",
+  "version": "1.12.4",
+  "sdkVersion": "1.0.0",
+  "entries": {
+    "backend": "dist/backend.mjs",
+    "browser": "dist/browser.mjs",
+    "styles": [
+      "dist/style.css"
+    ],
+    "assets": [
+      "THIRD_PARTY_LICENSES.txt"
+    ]
+  },
+  "permissions": [
+    "device:read"
+  ],
+  "configSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "localEnabled": {
+        "title": "连接本机模型服务",
+        "description": "兼容原有本机连接设置；在此修改本机配置会覆盖上游页设置，网关接入需在上游页重新确认。",
+        "type": "boolean",
+        "default": false
+      },
+      "localProvider": {
+        "title": "本机接口",
+        "type": "string",
+        "enum": [
+          "ollama",
+          "openai-compatible"
+        ],
+        "default": "ollama"
+      },
+      "localPort": {
+        "title": "本机端口",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535,
+        "default": 11434
+      }
+    },
+    "required": [
+      "localEnabled",
+      "localProvider",
+      "localPort"
+    ]
+  }
+}

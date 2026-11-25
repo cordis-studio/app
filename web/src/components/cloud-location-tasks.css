@@ -1,0 +1,5 @@
+.cloud-location-tasks { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
+.cloud-location-tasks-scroll { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 2px 2px calc(16px + env(safe-area-inset-bottom)); }
+.cloud-location-tasks-scroll:has(.cloud-location-tasks-empty) { display: grid; place-items: center; }
+.cloud-location-tasks-empty { display: grid; justify-items: center; gap: 8px; color: var(--muted); text-align: center; }
+.cloud-location-tasks-empty strong { color: var(--foreground); }

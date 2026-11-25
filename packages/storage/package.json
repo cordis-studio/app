@@ -1,0 +1,35 @@
+{
+  "name": "@personal-platform/storage",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./browser": "./browser.jsx",
+    "./browser-messages": "./browser-messages.js",
+    "./file-icons": "./file-icons.js",
+    "./file-interactions": "./file-interactions.js",
+    "./file-collection": "./file-collection.jsx",
+    "./file-view-preference": "./file-view-preference.js",
+    "./file-context-menu": "./file-context-menu.jsx",
+    "./file-upload": "./file-upload.jsx",
+    "./cordis": "./src/cordis.js",
+    "./routes": "./src/routes.js",
+    "./protocol": {
+      "types": "./src/protocol.d.ts",
+      "default": "./src/protocol.js"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "peerDependencies": {
+    "cordis": "4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "cordis": "4.0.0-rc.13"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "proxy-services",
+  "version": "1.10.3",
+  "sdkVersion": "1.0.0",
+  "entries": { "backend": "dist/backend.mjs", "browser": "dist/browser.mjs", "styles": ["dist/style.css"] },
+  "permissions": ["device:read", "plugins:develop"],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "refreshSeconds": { "title": "状态刷新间隔（秒）", "type": "integer", "minimum": 10, "maximum": 120, "default": 20 },
+      "localEnabled": { "title": "启用本机控制器", "description": "按需连接 CordisS 宿主的 127.0.0.1，仅查看状态。", "type": "boolean", "default": false },
+      "localPort": { "title": "本机控制器端口", "type": "integer", "minimum": 1, "maximum": 65535, "default": 9090 }
+    },
+    "required": ["refreshSeconds"],
+    "additionalProperties": false
+  }
+}

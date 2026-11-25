@@ -1,0 +1,45 @@
+{
+  "name": "@personal-platform/identity-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./access": "./src/access.js",
+    "./browser": "./browser.js",
+    "./auth-browser": "./auth-browser.js",
+    "./identity.css": "./identity.css"
+  },
+  "bin": {
+    "cordiss-identity-init": "./bin/init.js"
+  },
+  "files": [
+    "src",
+    "bin/init.js",
+    "browser.js",
+    "credential-browser.js",
+    "credential-permission-copy.js",
+    "auth-browser.js",
+    "messages.js",
+    "identity.css",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "peerDependencies": {
+    "cordis": "4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "cordis": "4.0.0-rc.13"
+  },
+  "dependencies": {
+    "@simplewebauthn/browser": "14.0.0",
+    "@simplewebauthn/server": "14.1.0",
+    "openid-client": "6.9.0",
+    "tldts": "7.5.5"
+  }
+}

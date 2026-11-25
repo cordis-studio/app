@@ -1,0 +1,11 @@
+.cloud-location-detail { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
+.cloud-location-detail-scroll { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 2px 2px calc(16px + env(safe-area-inset-bottom)); }
+.cloud-location-detail .settings-row-controls { text-align: end; overflow-wrap: anywhere; }
+.cloud-location-account { display: grid; gap: 4px; }
+.cloud-location-account-cached { color: var(--muted); font-size: .8125rem; }
+@media (max-width: 45rem) {
+  .app-shell:has(.cloud-location-detail) .workspace-breadcrumbs :is(ol, li) { gap: 0; }
+  .app-shell:has(.cloud-location-detail) .workspace-breadcrumbs li > :is(a, button, h1, span) { padding-inline: 0; }
+  .app-shell:has(.cloud-location-detail) .workspace-breadcrumb-separator { inline-size: 8px; block-size: 12px; }
+  .app-shell:has(.cloud-location-detail) .workspace-breadcrumbs li:last-child > .workspace-breadcrumb-item > svg { display: none; }
+}

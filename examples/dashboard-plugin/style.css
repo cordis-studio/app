@@ -1,0 +1,6 @@
+.system-load-widget h2 { margin: 0 0 12px; }
+.system-load-widget p { color: var(--muted); margin: 0; }
+.system-load-values { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.system-load-values[data-compact] { grid-template-columns: minmax(0, 1fr); }
+.system-load-values dt { color: var(--muted); font-size: .8125rem; }
+.system-load-values dd { margin: 4px 0 0; font-size: 1.25rem; font-weight: 650; font-variant-numeric: tabular-nums; }

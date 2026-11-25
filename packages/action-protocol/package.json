@@ -1,0 +1,8 @@
+{
+  "name": "@personal-platform/action-protocol",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js",
+  "engines": { "node": ">=22.12.0" }
+}

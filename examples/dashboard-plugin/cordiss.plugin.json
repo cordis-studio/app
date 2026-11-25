@@ -1,0 +1,12 @@
+{
+  "id": "system-load-widget",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "entries": {
+    "backend": "backend.mjs",
+    "browser": "browser.mjs",
+    "styles": ["style.css"]
+  },
+  "permissions": ["device:read"],
+  "routeScopes": ["dashboard.widgets"]
+}

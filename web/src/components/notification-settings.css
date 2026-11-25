@@ -1,0 +1,60 @@
+.notification-settings {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 12px;
+  padding-bottom: 0;
+}
+
+.app-main:has(> .notification-settings) { overflow: hidden; }
+
+.notification-settings form,
+.notification-settings fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.notification-settings-tabs { flex: 1; min-width: 0; min-height: 0; }
+.notification-settings-tabs [data-slot="tabs-list"] { flex: none; border: 0; max-width: 100%; overflow-x: auto; justify-content: flex-start; }
+.notification-settings-tabs [data-slot="tabs-content"][data-state="active"] { display: flex; flex-direction: column; min-height: 0; }
+.notification-settings-tabs form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.notification-settings-tabs fieldset { flex: 1; min-height: 0; overflow: auto; }
+
+.notification-settings-input {
+  width: min(100%, 22rem);
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--foreground);
+  font: inherit;
+}
+
+.notification-settings-input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.notification-settings-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+  text-align: end;
+}
+
+.notification-settings-actions {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  padding-top: 12px;
+}
+
+@media (max-width: 28rem) {
+  .notification-settings .settings-row-controls > .notification-settings-input {
+    width: 100%;
+  }
+}

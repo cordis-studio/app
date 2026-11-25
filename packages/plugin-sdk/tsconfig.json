@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2023",
+    "module": "NodeNext",
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"],
+    "skipLibCheck": false
+  },
+  "include": ["sdk/**/*.d.mts", "browser/**/*.d.mts", "server/**/*.d.mts", "shared/**/*.d.mts", "host/**/*.d.mts", "test/types.mts"]
+}

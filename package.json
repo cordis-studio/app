@@ -1,0 +1,72 @@
+{
+  "name": "personal-platform-local",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0 <23"
+  },
+  "workspaces": [
+    "plugins/example",
+    "packages/plugin-sdk",
+    "packages/plugin-sdk/example",
+    "packages/action-protocol",
+    "packages/ai-client",
+    "examples/readonly-plugin",
+    "plugins/identity",
+    "plugins/device",
+    "plugins/private-vault",
+    "packages/storage"
+  ],
+  "scripts": {
+    "build": "npm run build -w @cordiss/example-plugin && npm run build:catalog && vite build web --outDir ../dist --emptyOutDir && node scripts/build-service-worker.js",
+    "build:catalog": "node scripts/build-catalog.mjs",
+    "prestart": "npm run build",
+    "start": "node src/main.js",
+    "test": "node scripts/run-regression.mjs",
+    "test:p0": "node scripts/run-regression.mjs --tier p0",
+    "test:p2": "node scripts/run-regression.mjs --tier p2",
+    "test:browser": "node scripts/run-regression.mjs --browser",
+    "test:catalog": "node scripts/run-regression.mjs --catalog",
+    "test:full": "node scripts/run-regression.mjs --full",
+    "account:init": "node scripts/bootstrap-account.mjs",
+    "account:reset": "node scripts/reset-account.mjs",
+    "test:product": "npm run build && node --test scripts/verify-product-browser.mjs scripts/verify-overview-browser.mjs scripts/verify-passkey-browser.mjs scripts/verify-sso-browser.mjs",
+    "plugin:watch": "node scripts/watch-plugin.mjs"
+  },
+  "dependencies": {
+    "@cordiss/plugin-sdk": "1.0.0",
+    "@noble/hashes": "2.0.1",
+    "@peculiar/x509": "2.2.0",
+    "@personal-platform/action-protocol": "1.0.0",
+    "@personal-platform/ai-client": "1.0.0",
+    "@personal-platform/device-plugin": "0.1.0",
+    "@personal-platform/example-plugin": "0.1.0",
+    "@personal-platform/identity-plugin": "0.1.0",
+    "@personal-platform/private-vault": "0.1.0",
+    "@personal-platform/storage": "0.1.0",
+    "ajv": "8.20.0",
+    "bcryptjs": "3.0.3",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "cordis": "4.0.0-rc.13",
+    "lucide-react": "1.74.0",
+    "mmdb-lib": "^3.0.5",
+    "nodemailer": "10.6.0",
+    "radix-ui": "1.8.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router-dom": "^7.18.5",
+    "reflect-metadata": "0.2.2",
+    "saxes": "6.0.0",
+    "tailwind-merge": "3.7.0",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@tailwindcss/vite": "4.3.5",
+    "playwright-core": "1.65.1",
+    "tailwindcss": "4.3.5",
+    "vite": "8.3.8"
+  }
+}

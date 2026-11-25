@@ -1,0 +1,170 @@
+.management-page,
+.management-section,
+.management-resource {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+}
+
+.management-section + .management-section {
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--border);
+}
+
+.management-section h2,
+.management-resource h3 {
+  margin: 0;
+  font-weight: 650;
+}
+
+.management-section h2 {
+  font-size: 1rem;
+}
+
+.management-resource h3 {
+  font-size: .9375rem;
+}
+
+.management-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 8px 16px;
+  margin: 0;
+  min-width: 0;
+}
+
+.management-summary :is(dt, dd) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.management-summary dt {
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.management-resource {
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--border);
+}
+
+.management-resource-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.management-resource-heading h3 { display: inline-flex; align-items: center; gap: 8px; }
+.management-resource-heading h3 svg { color: var(--accent); flex: none; }
+.management-resource-heading.cordiss-page-toolbar { width: 100%; flex-wrap: nowrap; gap: 8px; }
+.cordiss-page-toolbar .management-resource-filters { flex: 1 1 0; flex-wrap: nowrap; }
+.cordiss-page-toolbar .management-search { flex: 1 1 0; inline-size: auto; min-inline-size: 0; min-block-size: 40px; }
+
+.management-form-action {
+  display: flex;
+  flex-wrap: wrap;
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: 8px;
+}
+
+.management-form-action small,
+.management-operation-notice {
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.management-operation-notice {
+  margin: 0;
+}
+
+.management-section[data-section="docker"] .management-resource {
+  gap: 8px;
+}
+
+.management-section[data-resource-only] .management-resource {
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+
+.management-section[data-resource-only] .management-resource-heading {
+  justify-content: flex-end;
+}
+
+@media (max-width: 45rem) {
+  .cordiss-page-toolbar .management-search { min-block-size: 44px; }
+  .management-resource :is(.management-form-action, .cordiss-ui-actions) button,
+  .management-form-sheet button {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+}
+
+.management-resource-filters {
+  display: flex;
+  flex: 1 1 18rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.management-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: min(100%, 18rem);
+  min-block-size: 36px;
+  padding-inline: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.management-search:focus-within { outline: 2px solid var(--focus); }
+
+.management-search svg {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.management-search input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding-block: 7px;
+  color: var(--foreground);
+  outline: 0;
+}
+
+.management-search input::placeholder { color: var(--muted); }
+
+.management-resource[data-docker="true"] td .cordiss-ui-actions { flex-wrap: nowrap; }
+.management-inspect[data-slot="button"] { justify-content: start; padding-inline: 0; }
+
+.management-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.management-state::before {
+  content: '';
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.management-state[data-engine-state="running"] { color: #267350; }
+.management-state[data-engine-state="paused"] { color: #90600e; }
+.management-state[data-engine-state="dead"] { color: #983a38; }
+
+@media (max-width: 45rem) {
+  .management-search,
+  .management-resource-filters select { min-block-size: 44px; }
+}

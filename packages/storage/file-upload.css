@@ -1,0 +1,54 @@
+.storage-upload,
+.storage-upload-summary,
+.storage-upload-files {
+  display: grid;
+  gap: 8px;
+}
+
+.storage-upload-summary progress {
+  inline-size: 100%;
+  block-size: 8px;
+  accent-color: var(--accent);
+}
+
+.storage-upload-summary p,
+.storage-upload-done {
+  margin: 0;
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.storage-upload-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.storage-upload-files li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-items: baseline;
+  padding-block: 6px;
+  border-block-end: 1px solid var(--border);
+}
+
+.storage-upload-files strong {
+  overflow-wrap: anywhere;
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.storage-upload-files span,
+.storage-upload-files small {
+  color: var(--muted);
+  font-size: .8125rem;
+}
+
+.storage-upload-files small {
+  grid-column: 1 / -1;
+}
+
+.storage-upload-files [data-status="failed"] small {
+  color: var(--destructive);
+}

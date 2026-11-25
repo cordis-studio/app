@@ -1,0 +1,4 @@
+.verified-action-content,
+.verified-action-methods { display: grid; gap: 8px; }
+.verified-action-description { color: var(--muted); overflow-wrap: anywhere; }
+.verified-action-methods button { min-block-size: 44px; }

@@ -1,0 +1,54 @@
+name: Verify CordisS
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      CORDISS_TEST_BASE: ${{ github.event.pull_request.base.sha || (github.event.created && format('origin/{0}', github.event.repository.default_branch)) || github.event.before || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Select affected browser and SDK checks
+        id: affected
+        run: |
+          node scripts/run-regression.mjs --browser --if-ui-changed --list --json > "$RUNNER_TEMP/browser-plan.json"
+          node - "$RUNNER_TEMP/browser-plan.json" >> "$GITHUB_OUTPUT" <<'NODE'
+          const plan = require(process.argv[2])
+          console.log(`browser=${plan.tests.length > 0}`)
+          console.log(`sdk=${plan.modules.includes('sdk')}`)
+          NODE
+      - name: Install Chromium when browser checks are affected
+        if: steps.affected.outputs.browser == 'true'
+        run: |
+          npx --no-install playwright-core install --with-deps chromium
+          chromium_path=$(node -p "require('playwright-core').chromium.executablePath()")
+          printf '%s\n' "CORDISS_CHROME_PATH=$chromium_path" "CORDISS_TEST_CHROMIUM=$chromium_path" "VAULT_TEST_CHROME=$chromium_path" >> "$GITHUB_ENV"
+      - name: Verify P0 and affected P1
+        run: |
+          export CORDISS_TEST_HOST_MODULE="$PWD/src/host.js"
+          export CORDISS_TEST_ACTION_HOST_MODULE="$PWD/src/host.js"
+          npm test
+      - name: Typecheck affected SDK
+        if: steps.affected.outputs.sdk == 'true'
+        run: |
+          npm run typecheck -w @cordiss/plugin-sdk
+      - name: Verify affected browser flows
+        if: steps.affected.outputs.browser == 'true'
+        run: |
+          npm run build
+          export CORDISS_TEST_WEB_ROOT="$PWD/dist"
+          npm run test:browser -- --if-ui-changed

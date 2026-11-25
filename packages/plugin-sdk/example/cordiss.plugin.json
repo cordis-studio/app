@@ -1,0 +1,27 @@
+{
+  "id": "sdk-example",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "entries": {
+    "backend": "dist/backend.mjs",
+    "browser": "dist/browser.mjs",
+    "styles": ["dist/style.css"]
+  },
+  "permissions": ["example:read", "identity:verify"],
+  "routeScopes": ["settings.integrations"],
+  "configSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "message": {
+        "title": "问候语",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "default": "CordisS"
+      }
+    },
+    "required": ["message"],
+    "additionalProperties": false
+  }
+}

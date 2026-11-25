@@ -1,0 +1,20 @@
+.page-progress { position: relative; width: 100%; height: 0; pointer-events: none; }
+.page-progress::before { content: ''; position: absolute; inset-block-start: 0; inset-inline: 0; height: 2px; background: var(--border); }
+.page-progress-indicator {
+  display: block; position: absolute; inset-block-start: 0; inset-inline-start: 0; height: 2px;
+  background: var(--accent); transition: width .65s cubic-bezier(.2, .7, .2, 1); z-index: 1;
+}
+.page-progress:not([data-indeterminate])::after {
+  content: ''; position: absolute; inset-block-start: 0; inset-inline: 0; height: 2px; z-index: 2;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 60%, white), transparent) no-repeat;
+  background-size: 35% 100%; opacity: .8; animation: page-progress-sweep 1.8s linear infinite;
+}
+.page-progress[data-indeterminate] { overflow: visible; }
+.page-progress[data-indeterminate] .page-progress-indicator { width: 30%; animation: page-progress-indeterminate 1.2s ease-in-out infinite; }
+@keyframes page-progress-sweep { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+@keyframes page-progress-indeterminate { from { inset-inline-start: 0; } to { inset-inline-start: 70%; } }
+@media (prefers-reduced-motion: reduce) {
+  .page-progress-indicator { transition: none; }
+  .page-progress:not([data-indeterminate])::after { animation: none; opacity: 0; }
+  .page-progress[data-indeterminate] .page-progress-indicator { animation: none; inset-inline-start: 0; width: 100%; }
+}

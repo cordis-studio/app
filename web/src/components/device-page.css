@@ -1,0 +1,355 @@
+.device-page {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100%;
+  min-inline-size: 0;
+  gap: 16px;
+}
+
+.device-page > .device-setup { flex: 1; }
+.device-page[data-resource-only] { height: 100%; min-height: 0; overflow: hidden; }
+.device-page[data-resource-only] :is(.management-page, .management-section, .management-resource) {
+  display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0;
+}
+.device-page[data-resource-only] .resource-cards { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+
+.device-page > .management-resource {
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+
+.docker-infrastructure .management-resource-filters {
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.docker-infrastructure-consumers { margin-block-start: 16px; }
+.docker-infrastructure-consumers h3 { margin: 0; font-size: .875rem; color: var(--muted); }
+.docker-infrastructure-consumers ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.docker-infrastructure-consumers li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-block-end: 1px solid var(--border);
+}
+.docker-infrastructure-consumers p { margin: 8px 0 0; font-size: .8125rem; color: var(--muted); }
+
+.device-setup {
+  display: grid;
+  min-block-size: 100%;
+  place-items: center;
+  text-align: center;
+}
+
+.device-setup-content {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  max-inline-size: 26rem;
+}
+
+.device-setup-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--selected);
+  color: var(--accent);
+}
+
+.device-setup h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.device-setup p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.docker-overview-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 12px;
+}
+
+.docker-overview-metric {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-inline-size: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--surface);
+}
+
+.docker-overview-metric:is(:hover, :focus-visible) {
+  border-color: var(--selected-border);
+  background: var(--hover);
+}
+
+.docker-overview-metric-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-end: 18px;
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.docker-overview-metric-heading svg,
+.docker-overview-metric-arrow {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  color: var(--accent);
+}
+
+.docker-overview-metric-arrow {
+  position: absolute;
+  inset-block-start: 16px;
+  inset-inline-end: 16px;
+}
+
+.docker-overview-metric strong {
+  font-size: 1.375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.docker-overview-metric small,
+.docker-recent-actions time { color: var(--muted); }
+
+.docker-recent-actions {
+  display: grid;
+  gap: 10px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--border);
+}
+
+.docker-recent-actions h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 650;
+}
+
+.docker-recent-actions h2 svg { inline-size: 16px; block-size: 16px; color: var(--accent); }
+.docker-recent-actions ul { padding: 0; margin: 0; list-style: none; }
+
+.docker-recent-actions li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding-block: 8px;
+  border-block-end: 1px solid var(--border);
+  font-size: .875rem;
+}
+
+.docker-container-detail {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+
+.docker-container-detail > div {
+  display: grid;
+  grid-template-columns: minmax(6rem, 1fr) minmax(0, 2fr);
+  gap: 10px;
+  padding-block: 10px;
+  border-block-end: 1px solid var(--border);
+  font-size: .875rem;
+}
+
+.docker-container-detail dt { color: var(--muted); }
+.docker-container-detail dd { margin: 0; overflow-wrap: anywhere; }
+
+.docker-container-logs,
+.docker-container-feedback {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+
+.docker-container-logs > pre {
+  max-block-size: 56dvh;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--subtle);
+  font-size: .75rem;
+  line-height: 1.6;
+}
+
+.docker-log-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.docker-log-toolbar select,
+.management-resource-filters select {
+  min-block-size: 36px;
+  padding-inline: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--surface);
+}
+
+@media (max-width: 45rem) {
+  .docker-recent-actions li { grid-template-columns: minmax(0, 1fr) auto; }
+  .docker-recent-actions time { grid-column: 1 / -1; }
+  .docker-log-toolbar select { min-block-size: 44px; }
+}
+
+.docker-image-panel,
+.docker-image-usage {
+  display: grid;
+  gap: 12px;
+}
+
+.docker-image-usage h3 { font-weight: 650; }
+.docker-image-usage p { color: var(--muted); }
+.docker-image-usage ul { margin: 0; padding: 0; list-style: none; }
+
+.docker-image-references { display: grid; gap: 12px; margin: 0; min-inline-size: 0; }
+.docker-image-references dt { font-weight: 650; margin-block-end: 4px; }
+.docker-image-references dd { margin: 0; color: var(--muted); }
+.docker-image-references ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.docker-image-references li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  padding-inline: 10px 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--subtle);
+}
+.docker-image-references code { flex: 1; overflow-wrap: anywhere; font-size: .875rem; color: var(--foreground); }
+.docker-image-copy-feedback { min-block-size: 1lh; color: var(--muted); font-size: .875rem; }
+
+.docker-image-usage li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-block-end: 1px solid var(--border);
+}
+
+.docker-image-usage .management-inspect,
+.management-resource .management-inspect {
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 45rem) {
+  .docker-image-usage .management-inspect { min-block-size: 44px; }
+  .docker-image-references button { min-inline-size: 44px; min-block-size: 44px; }
+}
+
+.docker-container-resources:not([hidden]),
+.docker-resource-readings {
+  display: grid;
+  gap: 12px;
+}
+
+.docker-resource-current,
+.docker-resource-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.docker-resource-totals {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+}
+
+.docker-resource-current > div,
+.docker-resource-totals > section {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--surface);
+}
+
+.docker-resource-metric :is(dt, dd),
+.docker-resource-totals :is(h3, dl) {
+  margin: 0;
+}
+
+.docker-resource-metric dt,
+.docker-resource-totals h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: .875rem;
+}
+
+.docker-resource-metric svg,
+.docker-resource-totals svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.docker-resource-metric dt,
+.docker-resource-metric .docker-resource-limit,
+.docker-resource-sampled {
+  color: var(--muted);
+}
+
+.docker-resource-metric dd {
+  margin-block-start: 4px;
+  overflow-wrap: anywhere;
+  font-size: 1.125rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.docker-resource-metric .docker-resource-limit {
+  font-size: .75rem;
+  font-weight: 400;
+}
+
+.docker-resource-totals h3 {
+  margin-block-end: 6px;
+  font-weight: 650;
+}
+
+.docker-resource-totals .docker-resource-metric {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 8px;
+  padding-block: 4px;
+}
+
+.docker-resource-totals .docker-resource-metric dd {
+  margin: 0;
+  font-size: .875rem;
+}
+
+.docker-resource-sampled {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: .8125rem;
+}

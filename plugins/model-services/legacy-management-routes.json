@@ -1,0 +1,486 @@
+[
+  {
+    "path": "anthropic-auth-url",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "antigravity-auth-url",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "api-call",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "api-key-usage",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "api-keys",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "auth-files",
+    "methods": [
+      "GET",
+      "POST",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "auth-files/download",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "auth-files/fields",
+    "methods": [
+      "PATCH"
+    ]
+  },
+  {
+    "path": "auth-files/models",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "auth-files/refresh",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "auth-files/status",
+    "methods": [
+      "PATCH"
+    ]
+  },
+  {
+    "path": "claude-api-key",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "codex-api-key",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "codex-auth-url",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "config",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "config.yaml",
+    "methods": [
+      "GET",
+      "PUT"
+    ]
+  },
+  {
+    "path": "debug",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "devin-auth-url",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "error-logs-max-files",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "force-model-prefix",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "gemini-api-key",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "get-auth-status",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "interactions-api-key",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "kimi-ai-auth-url",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "kimi-auth-url",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "latest-version",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "logging-to-file",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "logs",
+    "methods": [
+      "GET",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "logs-max-total-size-mb",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "max-retry-credentials",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "max-retry-interval",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "meta-api-key",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "meta-auth-url",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "model-definitions/channel",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "oauth-callback",
+    "methods": [
+      "GET",
+      "POST"
+    ]
+  },
+  {
+    "path": "oauth-excluded-models",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "oauth-model-alias",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "oauth-request-scoped-errors",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "oauth-session",
+    "methods": [
+      "DELETE"
+    ]
+  },
+  {
+    "path": "openai-compatibility",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "plugin-store",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "plugin-store/id/install",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "plugins",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "plugins/id",
+    "methods": [
+      "DELETE"
+    ]
+  },
+  {
+    "path": "plugins/id/config",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "plugins/id/enabled",
+    "methods": [
+      "PATCH"
+    ]
+  },
+  {
+    "path": "plugins/id/quota",
+    "methods": [
+      "GET",
+      "POST",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "plugins/id/quota/reset",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "proxy-url",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "quota-exceeded/switch-preview-model",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "quota-exceeded/switch-project",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "quota/fetch",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "quota/providers",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "quota/reset",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "request-error-logs",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "request-error-logs/name",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "request-log",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "request-log-by-id/id",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "request-retry",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "reset-quota",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "routing/strategy",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "usage-queue",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "usage-statistics-enabled",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "vertex-api-key",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "vertex/import",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "ws-auth",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH"
+    ]
+  },
+  {
+    "path": "xai-api-key",
+    "methods": [
+      "GET",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ]
+  },
+  {
+    "path": "xai-auth-url",
+    "methods": [
+      "GET"
+    ]
+  }
+]

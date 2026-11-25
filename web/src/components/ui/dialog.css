@@ -1,0 +1,185 @@
+.cordiss-dialog-sheet {
+  inset-block: 0;
+  inset-inline-end: 0;
+  inline-size: min(100%, 32rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-inline-start: 1px solid var(--border);
+}
+
+.cordiss-dialog-drawer {
+  inset-inline: 0;
+  inset-block-end: 0;
+  display: grid;
+  gap: 12px;
+  max-block-size: 78dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block-end: max(16px, env(safe-area-inset-bottom));
+  padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+  border: 1px solid var(--border);
+  border-block-end: 0;
+  border-start-start-radius: 12px;
+  border-start-end-radius: 12px;
+}
+
+@media (max-width: 45rem) {
+  .cordiss-dialog-sheet {
+    inline-size: 100%;
+    border-inline-start: 0;
+    padding-block: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-bottom));
+    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cordiss-dialog-sheet[data-state="open"] {
+    animation: cordiss-sheet-in var(--motion-panel, 220ms) var(--motion-easing, ease-out);
+  }
+
+  .cordiss-dialog-sheet[data-state="closed"] {
+    animation: cordiss-sheet-out var(--motion-entry, 160ms) var(--motion-easing, ease-in);
+  }
+
+  .cordiss-dialog-drawer[data-state="open"] {
+    animation: cordiss-drawer-in var(--motion-panel, 220ms) var(--motion-easing, ease-out);
+  }
+
+  .cordiss-dialog-drawer[data-state="closed"] {
+    animation: cordiss-drawer-out var(--motion-entry, 160ms) var(--motion-easing, ease-in);
+  }
+}
+
+@keyframes cordiss-sheet-in {
+  from { translate: 100% 0; }
+  to { translate: 0 0; }
+}
+
+@keyframes cordiss-sheet-out {
+  from { translate: 0 0; }
+  to { translate: 100% 0; }
+}
+
+@keyframes cordiss-drawer-in {
+  from { translate: 0 100%; }
+  to { translate: 0 0; }
+}
+
+@keyframes cordiss-drawer-out {
+  from { translate: 0 0; }
+  to { translate: 0 100%; }
+}
+
+.cordiss-dialog-panel {
+  --dialog-inset: var(--gutter, 16px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0;
+  max-block-size: calc(100dvh - 2 * var(--dialog-inset));
+  padding: 0;
+  overflow: hidden;
+}
+
+.cordiss-dialog-panel[data-presentation="sheet"] {
+  max-block-size: none;
+}
+
+.cordiss-dialog-panel-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px var(--dialog-inset);
+  border-block-end: 1px solid var(--border);
+}
+
+.cordiss-dialog-panel-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.cordiss-dialog-panel-heading > span {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent);
+}
+
+.cordiss-dialog-panel-heading > span > svg {
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.cordiss-dialog-panel-heading [data-slot="dialog-title"] {
+  overflow-wrap: anywhere;
+}
+
+.cordiss-dialog-panel-description {
+  grid-column: 1 / -1;
+  padding-block-end: 4px;
+  color: color-mix(in srgb, var(--muted) 88%, var(--surface));
+  font-size: .875rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.cordiss-dialog-panel-body {
+  min-block-size: 0;
+  padding: var(--dialog-inset);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.cordiss-dialog-panel-body:empty {
+  display: none;
+}
+
+.cordiss-dialog-panel-footer {
+  grid-row: 3;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px var(--dialog-inset);
+  border-block-start: 1px solid var(--border);
+}
+
+@media (max-width: 45rem) {
+  .cordiss-dialog-panel[data-mobile="dialog"][data-presentation="sheet"] {
+    inset: 50% auto auto 50%;
+    inline-size: min(28rem, calc(100% - 2 * var(--dialog-inset)));
+    max-block-size: calc(100dvh - 2 * var(--dialog-inset));
+    translate: -50% -50%;
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 6px);
+    animation: none;
+  }
+
+  .cordiss-dialog-panel[data-mobile="fullscreen"] {
+    inset: 0;
+    inline-size: 100%;
+    max-inline-size: none;
+    max-block-size: none;
+    translate: 0 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .cordiss-dialog-panel[data-mobile="fullscreen"] > * {
+    padding-inline: max(var(--dialog-inset), env(safe-area-inset-left)) max(var(--dialog-inset), env(safe-area-inset-right));
+  }
+
+  .cordiss-dialog-panel[data-mobile="fullscreen"] .cordiss-dialog-panel-header {
+    padding-block-start: max(8px, env(safe-area-inset-top));
+  }
+
+  .cordiss-dialog-panel[data-mobile="fullscreen"] .cordiss-dialog-panel-footer {
+    padding-block-end: max(12px, env(safe-area-inset-bottom));
+  }
+
+  .cordiss-dialog-panel :is(.cordiss-dialog-panel-header, .cordiss-dialog-panel-footer) button {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+}

@@ -1,0 +1,37 @@
+.recent-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 4px;
+}
+
+.recent-file svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.recent-file svg[data-file-tone="folder"] {
+  fill: var(--selected);
+}
+
+.recent-file span {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.recent-file :is(strong, small) {
+  overflow-wrap: anywhere;
+}
+
+.recent-file small {
+  color: var(--muted);
+}
+
+.recent-file:hover strong {
+  text-decoration: underline;
+}
+
+.recent-file:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}

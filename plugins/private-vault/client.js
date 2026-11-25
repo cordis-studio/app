@@ -1,0 +1,410 @@
+import { MAX_OBJECT_BYTES, MAX_REMOVE_IDS, ROOT_ID, decodeBytes, encodeBytes } from './protocol.js'
+import {
+  VaultError, createEnvelope, decodeJson, encodeJson, fileKey, indexKey, nextHead, openEnvelope,
+  randomId, recoverEnvelope, requireVaultCrypto, seal, unseal, validateNewPassword,
+} from './crypto.js'
+import {
+  CHUNK_BYTES, createDirectory, createFile, directoryEntries, indexValue, moveEntries, planImport,
+  publicMetadata, readTree, requireEntryName, requireUniqueName, subtree,
+} from './index-tree.js'
+
+export { VaultError }
+export { CHUNK_BYTES, MAX_FILE_BYTES } from './index-tree.js'
+const MAX_INDEX_BYTES = 1.5 * 1024 ** 2
+const transportErrors = {
+  invalid_request: 'unavailable',
+  body_too_large: 'limit',
+  forbidden: 'forbidden',
+  conflict: 'conflict',
+  capacity: 'limit',
+  unavailable: 'unavailable',
+}
+
+function chunkLength(size, ordinal) {
+  return Math.min(CHUNK_BYTES, size - ordinal * CHUNK_BYTES)
+}
+
+function assertActive(signal) {
+  if (signal?.aborted) throw new VaultError('locked')
+}
+
+async function stageFile(file, item, master, stage, signal) {
+  const key = await fileKey(master, item.id)
+  for (let offset = 0; offset < item.size; offset += CHUNK_BYTES) {
+    assertActive(signal)
+    const ordinal = item.chunks.length
+    const length = chunkLength(item.size, ordinal)
+    const id = randomId()
+    const bytes = new Uint8Array(await file.slice(offset, offset + length).arrayBuffer())
+    try {
+      assertActive(signal)
+      if (bytes.byteLength !== length) throw new VaultError('integrity')
+      const encrypted = await seal(key, bytes, 'chunk', item.id, id, ordinal, length, item.size)
+      await stage(id, encrypted)
+      item.chunks.push(id)
+    } finally {
+      bytes.fill(0)
+    }
+  }
+}
+
+function opaqueVersion(value) {
+  if (typeof value !== 'string' || !/^[!-~]{1,256}$/.test(value)) throw new VaultError('unavailable')
+  return value
+}
+
+export function createVaultClient({ request }) {
+  if (typeof request !== 'function') throw new TypeError('A vault request function is required')
+
+  async function call(input, signal) {
+    // A previously opened transaction must still be abortable if crypto disappears.
+    if (input.op !== 'abort') requireVaultCrypto()
+    assertActive(signal)
+    let result
+    try {
+      result = await request(input, { signal })
+    } catch (error) {
+      assertActive(signal)
+      if (error instanceof VaultError) throw error
+      throw new VaultError(error?.status === 401 || error?.status === 403 ? 'forbidden' : 'unavailable')
+    }
+    // Keep a received begin token so transact can abort it even if locking raced with the response.
+    if (input.op !== 'begin' || !result?.transaction) assertActive(signal)
+    if (!result || typeof result !== 'object' || Array.isArray(result)) throw new VaultError('unavailable')
+    if (result.error !== undefined) {
+      const code = result.error
+      throw new VaultError(typeof code === 'string' && Object.hasOwn(transportErrors, code) ? transportErrors[code] : 'unavailable')
+    }
+    return result
+  }
+
+  async function get(id, signal) {
+    const result = await call({ op: 'get', id }, signal)
+    requireVaultCrypto()
+    if (result.object === null) return null
+    let bytes
+    try {
+      bytes = decodeBytes(result.data, MAX_OBJECT_BYTES)
+    } catch {
+      throw new VaultError('integrity')
+    }
+    return { bytes, version: opaqueVersion(result.version) }
+  }
+
+  async function existing(id, signal) {
+    const object = await get(id, signal)
+    if (!object) throw new VaultError('integrity')
+    return object
+  }
+
+  async function transact(signal, write) {
+    const { transaction } = await call({ op: 'begin' }, signal)
+    if (typeof transaction !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(transaction)) {
+      throw new VaultError('unavailable')
+    }
+    let published = false
+    const operations = {
+      stage(id, bytes) {
+        return call({ op: 'stage', transaction, id, data: encodeBytes(bytes) }, signal)
+      },
+      async commit(id, expected, bytes, remove = []) {
+        const { version } = await call({
+          op: 'commit', transaction, id, expected, data: encodeBytes(bytes), remove,
+        }, signal)
+        opaqueVersion(version)
+        published = true
+      },
+    }
+    try {
+      assertActive(signal)
+      const result = await write(operations)
+      assertActive(signal)
+      return result
+    } catch (error) {
+      assertActive(signal)
+      throw error
+    } finally {
+      if (!published) {
+        // Cleanup is safe if the request was lost after a successful commit. The host expires abandoned transactions.
+        await call({ op: 'abort', transaction }, AbortSignal.timeout(2_000)).catch(() => {})
+      }
+    }
+  }
+
+  async function commitAndConfirm(commit, id, expected, bytes, signal, remove) {
+    try {
+      await commit(id, expected, bytes, remove)
+    } catch (error) {
+      if (error.code !== 'unavailable') throw error
+      // A response can be lost after a successful commit. Match the exact encrypted revision.
+      const head = await get(id, signal).catch(() => null)
+      if (head?.bytes.length !== bytes.length || !head.bytes.every((byte, index) => byte === bytes[index])) {
+        throw error
+      }
+    }
+  }
+
+  async function readIndex(id, key, signal) {
+    const { bytes, version } = await existing(id, signal)
+    if (bytes.byteLength > MAX_INDEX_BYTES + 28) throw new VaultError('integrity')
+    const plaintext = await unseal(key, bytes, 'index', id)
+    try {
+      assertActive(signal)
+      return { ...readTree(decodeJson(plaintext)), version }
+    } finally {
+      plaintext.fill(0)
+    }
+  }
+
+  async function writeIndex(id, key, entries) {
+    const bytes = encodeJson(indexValue(entries))
+    try {
+      if (bytes.byteLength > MAX_INDEX_BYTES) throw new VaultError('limit')
+      return await seal(key, bytes, 'index', id)
+    } finally {
+      bytes.fill(0)
+    }
+  }
+
+  async function layerSession(headId, material, isOuter, parentSignal, verifyIndex = true) {
+    const { indexId } = material
+    const key = await indexKey(material.master, indexId)
+    if (verifyIndex) await readIndex(indexId, key, parentSignal)
+    assertActive(parentSignal)
+    const lifetime = new AbortController()
+    const { signal } = lifetime
+    let keys = { key, master: material.master }
+
+    function activeKeys() {
+      assertActive(signal)
+      return keys
+    }
+
+    function lock() {
+      if (signal.aborted) return
+      keys = undefined
+      lifetime.abort()
+      parentSignal?.removeEventListener('abort', lock)
+    }
+
+    parentSignal?.addEventListener('abort', lock, { once: true })
+
+    async function publishIndex(key, version, entries, remove = []) {
+      const encrypted = await writeIndex(indexId, key, entries)
+      await transact(signal, ({ commit }) => commitAndConfirm(commit, indexId, version, encrypted, signal, remove))
+    }
+
+    async function moveMany(ids, parentId = null) {
+      const { key } = activeKeys()
+      const tree = await readIndex(indexId, key, signal)
+      assertActive(signal)
+      const entries = moveEntries(tree, ids, parentId)
+      if (entries !== tree.entries) await publishIndex(key, tree.version, entries)
+    }
+
+    const layer = {
+      lock,
+      async list(parentId = null) {
+        const tree = await readIndex(indexId, activeKeys().key, signal)
+        assertActive(signal)
+        return directoryEntries(tree, parentId).map(publicMetadata)
+      },
+      async mkdir(name, parentId = null) {
+        const { key } = activeKeys()
+        requireEntryName(name)
+        const tree = await readIndex(indexId, key, signal)
+        requireUniqueName(directoryEntries(tree, parentId), name)
+        const entry = createDirectory(name, parentId)
+        await publishIndex(key, tree.version, [...tree.entries, entry])
+        return publicMetadata(entry)
+      },
+      move: (id, parentId) => moveMany([id], parentId),
+      moveMany,
+      async upload(file, options) {
+        const { key, master } = activeKeys()
+        const operation = options?.signal ? AbortSignal.any([signal, options.signal]) : signal
+        const { parentId = null } = options ?? {}
+        const legacy = options?.parentId === undefined
+        const item = createFile(file, parentId, legacy)
+        const tree = await readIndex(indexId, key, operation)
+        requireUniqueName(directoryEntries(tree, parentId), item.name, legacy)
+        return transact(operation, async ({ stage, commit }) => {
+          await stageFile(file, item, master, stage, operation)
+          const encrypted = await writeIndex(indexId, key, [...tree.entries, item])
+          await commitAndConfirm(commit, indexId, tree.version, encrypted, operation)
+          return publicMetadata(item)
+        })
+      },
+      async uploadTree(sources, { parentId = null, signal: callerSignal } = {}) {
+        const { key, master } = activeKeys()
+        const operation = callerSignal ? AbortSignal.any([signal, callerSignal]) : signal
+        const tree = await readIndex(indexId, key, operation)
+        assertActive(operation)
+        const planned = planImport(tree, parentId, sources)
+        if (!planned.length) return []
+        return transact(operation, async ({ stage, commit }) => {
+          const created = []
+          for (const entry of planned) {
+            assertActive(operation)
+            if (entry.kind === 'directory') {
+              created.push(entry)
+              continue
+            }
+            const file = await entry.openFile({ signal: operation })
+            assertActive(operation)
+            const item = createFile(file, entry.parentId)
+            if (item.name !== entry.name) throw new VaultError('invalid_name')
+            await stageFile(file, item, master, stage, operation)
+            created.push(item)
+          }
+          const encrypted = await writeIndex(indexId, key, [...tree.entries, ...created])
+          await commitAndConfirm(commit, indexId, tree.version, encrypted, operation)
+          return created.filter(entry => entry.parentId === parentId).map(publicMetadata)
+        })
+      },
+      async download(id) {
+        const { key, master } = activeKeys()
+        const { byId } = await readIndex(indexId, key, signal)
+        const file = byId.get(id)
+        if (file?.kind !== 'file') throw new VaultError('missing')
+        let chunkKey = await fileKey(master, file.id)
+        assertActive(signal)
+
+        let ordinal = 0
+        const reader = new AbortController()
+        const downloadSignal = AbortSignal.any([signal, reader.signal])
+        let output
+        function release() {
+          chunkKey = undefined
+          output = undefined
+          signal.removeEventListener('abort', revoke)
+          reader.abort()
+        }
+        function revoke() {
+          output.error(new VaultError('locked'))
+          release()
+        }
+        return new ReadableStream({
+          start(controller) {
+            output = controller
+            signal.addEventListener('abort', revoke, { once: true })
+          },
+          async pull(controller) {
+            try {
+              if (ordinal === file.chunks.length) {
+                controller.close()
+                release()
+                return
+              }
+              const chunkId = file.chunks[ordinal]
+              const length = chunkLength(file.size, ordinal)
+              const { bytes } = await existing(chunkId, downloadSignal)
+              if (bytes.byteLength !== length + 28) throw new VaultError('integrity')
+              const plaintext = await unseal(chunkKey, bytes, 'chunk', file.id, chunkId, ordinal, length, file.size)
+              if (downloadSignal.aborted || plaintext.byteLength !== length) {
+                plaintext.fill(0)
+                assertActive(downloadSignal)
+                throw new VaultError('integrity')
+              }
+              controller.enqueue(plaintext)
+              ordinal++
+            } catch (error) {
+              release()
+              throw error
+            }
+          },
+          cancel: release,
+        }, { highWaterMark: 0 })
+      },
+      async remove(id) {
+        const { key } = activeKeys()
+        const tree = await readIndex(indexId, key, signal)
+        const { entries, chunks } = subtree(tree, id)
+        if (chunks.length > MAX_REMOVE_IDS) throw new VaultError('limit')
+        await publishIndex(key, tree.version, entries, chunks)
+      },
+    }
+
+    if (!isOuter) return Object.freeze(layer)
+
+    async function ensureDifferent(password) {
+      validateNewPassword(password)
+      const previous = await existing(headId, signal)
+      try {
+        await openEnvelope(headId, previous.bytes, password)
+      } catch (error) {
+        if (error?.code === 'credentials') return
+        throw error
+      }
+      throw new VaultError('password_reused')
+    }
+
+    async function child(operation) {
+      const id = await nextHead(activeKeys().master)
+      assertActive(signal)
+      const result = await operation(id)
+      const opened = result.layer ?? result
+      if (signal.aborted) {
+        opened.lock()
+        throw new VaultError('locked')
+      }
+      return result
+    }
+
+    return Object.freeze({
+      ...layer,
+      async inspectNext() {
+        const id = await nextHead(activeKeys().master)
+        return Boolean(await get(id, signal))
+      },
+      createNext: password => child(async id => {
+        await ensureDifferent(password)
+        return create(id, password, false, signal)
+      }),
+      unlockNext: password => child(id => unlock(id, password, false, signal)),
+      recoverNext: (code, password) => child(async id => {
+        await ensureDifferent(password)
+        return recover(id, code, password, false, signal)
+      }),
+    })
+  }
+
+  async function create(id, password, outer, signal) {
+    requireVaultCrypto()
+    const { envelope, recoveryCode, ...material } = await createEnvelope(id, password)
+    const index = await writeIndex(material.indexId, await indexKey(material.master, material.indexId), [])
+    await transact(signal, async ({ stage, commit }) => {
+      await stage(material.indexId, index)
+      await commitAndConfirm(commit, id, null, envelope, signal)
+    })
+    return { layer: await layerSession(id, material, outer, signal, false), recoveryCode }
+  }
+
+  async function unlock(id, password, outer, signal) {
+    const object = await get(id, signal)
+    if (!object) throw new VaultError('credentials')
+    const material = await openEnvelope(id, object.bytes, password)
+    return layerSession(id, material, outer, signal)
+  }
+
+  async function recover(id, recoveryCode, password, outer, signal) {
+    const object = await get(id, signal)
+    if (!object) throw new VaultError('credentials')
+    const { envelope, ...material } = await recoverEnvelope(id, object.bytes, recoveryCode, password)
+    const layer = await layerSession(id, material, outer, signal)
+    try {
+      await transact(signal, ({ commit }) => commitAndConfirm(commit, id, object.version, envelope, signal))
+      return layer
+    } catch (error) {
+      layer.lock()
+      throw error
+    }
+  }
+
+  return Object.freeze({
+    async inspect() { return Boolean(await get(ROOT_ID)) },
+    createOuter: password => create(ROOT_ID, password, true),
+    unlockOuter: (password, { signal } = {}) => unlock(ROOT_ID, password, true, signal),
+    recoverOuter: (code, password) => recover(ROOT_ID, code, password, true),
+  })
+}
