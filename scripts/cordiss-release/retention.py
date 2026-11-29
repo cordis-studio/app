@@ -137,13 +137,18 @@ def cleanup(adapter, profile, root):
 
 def verify_live(adapter):
     code = r'''
-import json,os,subprocess,sys
+import fcntl,json,os,stat,subprocess,sys
 p=json.load(sys.stdin);b=[p['cli'],'--config','/data/cordiss/ops/.empty-docker-config','--host','unix:///run/docker.sock']
-def inspect(cid):return json.loads(subprocess.check_output(b+['inspect',cid],stderr=subprocess.DEVNULL,timeout=10))[0]
-live,rollback=inspect(p['live']),inspect(p['rollback'])
-assert not os.path.lexists('/data/cordiss/ops/nas-maintenance.gate') and live['Image']==p['image'] and live['State']['Running'] and live['State'].get('Health',{}).get('Status')=='healthy'
-assert rollback['Image']==p['rollbackImage'] and rollback['State']['Status'] in ('created','exited') and not rollback['State']['Running']
-print(json.dumps({'status':'protected_release_verified'}))
+fd=os.open('/data/cordiss/ops/nas-supervisor.lock',os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
+try:
+ s=os.fstat(fd);assert stat.S_ISREG(s.st_mode) and s.st_uid==0 and stat.S_IMODE(s.st_mode)==0o600
+ fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ def inspect(cid):return json.loads(subprocess.check_output(b+['inspect',cid],stderr=subprocess.DEVNULL,timeout=10))[0]
+ live,rollback=inspect(p['live']),inspect(p['rollback'])
+ assert not os.path.lexists('/data/cordiss/ops/nas-maintenance.gate') and live['Image']==p['image'] and live['State']['Running'] and live['State'].get('Health',{}).get('Status')=='healthy'
+ assert rollback['Image']==p['rollbackImage'] and rollback['State']['Status'] in ('created','exited') and not rollback['State']['Running']
+ print(json.dumps({'status':'protected_release_verified'}))
+finally:os.close(fd)
 '''
     result = adapter.ssh_json(code, {'cli': adapter.host['dockerCli'], 'live': adapter.live_cid,
         'image': adapter.live_image, 'rollback': adapter.previous['rollbackCid'],
