@@ -87,31 +87,39 @@ print(json.dumps({'status':'image_presence_checked','image':found}))
  try:r=subprocess.run(d+['image','save','-o',str(image_tar),build['tag']],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=180)
  except (OSError,subprocess.TimeoutExpired):raise ReleaseError('image_archive_unverified') from None
  require(r.returncode==0 and image_tar.is_file(),'image_archive_unverified');os.chmod(image_tar,0o600)
- size=image_tar.stat().st_size;sha=digest(image_tar);stage='/data/cordiss/ops/full-source-'+adapter.runid
+ size=image_tar.stat().st_size;sha=digest(image_tar);volume=adapter.host['volumeId']
+ require(re.fullmatch(r'[a-f0-9]{32}',volume) is not None,'target_unverified')
+ staging_root='/run/cordiss-volume-'+volume;stage=staging_root+'/cordiss-image-stage-'+adapter.runid
  capacity=r'''
-import json,os,subprocess,sys
+import json,os,stat,subprocess,sys
 p=json.load(sys.stdin);b=[p['cli'],'--config','/data/cordiss/ops/.empty-docker-config','--host','unix:///run/docker.sock'];x=json.loads(subprocess.check_output(b+['inspect',p['cid']],stderr=subprocess.DEVNULL,timeout=10))[0]
 assert x['Image']==p['image'] and x['State']['Running'] and not os.path.lexists('/data/cordiss/ops/nas-maintenance.gate')
-a=os.statvfs('/data/docker_data');bfs=os.statvfs('/data/cordiss/ops');free=lambda v:v.f_bavail*v.f_frsize
-same=os.stat('/data/docker_data').st_dev==os.stat('/data/cordiss/ops').st_dev
+root=p['stagingRoot'];info=os.lstat(root);mapper=os.stat('/dev/mapper/cordiss-volume-'+p['volumeId'])
+mounts=[line for line in open('/proc/self/mountinfo') if line.split(' - ')[0].split()[4]==root]
+assert stat.S_ISDIR(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022 and stat.S_ISBLK(mapper.st_mode) and info.st_dev==mapper.st_rdev and len(mounts)==1 and mounts[0].split(' - ')[1].split()[0]=='ext4'
+a=os.statvfs('/data/docker_data');bfs=os.statvfs(root);free=lambda v:v.f_bavail*v.f_frsize
+same=os.stat('/data/docker_data').st_dev==info.st_dev
 ok=free(a)>2*p['bytes']+384*1024**2 if same else free(a)>p['bytes']+384*1024**2 and free(bfs)>p['bytes']+128*1024**2
 print(json.dumps({'status':'capacity_checked','sufficient':bool(ok)}))
 '''
- check=adapter.ssh_json(capacity,{'cli':adapter.host['dockerCli'],'cid':adapter.live_cid,'image':adapter.live_image,'bytes':size},timeout=30)
+ check=adapter.ssh_json(capacity,{'cli':adapter.host['dockerCli'],'cid':adapter.live_cid,'image':adapter.live_image,'bytes':size,
+                                  'stagingRoot':staging_root,'volumeId':volume},timeout=30)
  require(check.get('status')=='capacity_checked' and check.get('sufficient') is True,'insufficient_target_space')
  write_json(root/'image-load-intent.json',{'version':1,'status':'load_outcome_unknown','image':build['image'],'tag':build['tag'],'sha256':sha,'bytes':size,'stage':stage},exclusive=True)
  remote=r'''
 import base64,hashlib,json,os,re,stat,subprocess,sys
 tag,image,cid,old,sha,size,stage,cli,encoded=sys.argv[1:];size=int(size);expected=json.loads(base64.urlsafe_b64decode(encoded).decode())
 assert re.fullmatch(r'cordiss-full-source-[a-f0-9]{32}:candidate',tag) and re.fullmatch(r'sha256:[a-f0-9]{64}',image) and re.fullmatch(r'[a-f0-9]{64}',cid) and re.fullmatch(r'[a-f0-9]{64}',sha)
-assert re.fullmatch(r'/data/cordiss/ops/full-source-[a-f0-9]{32}',stage) and 0<size<2*1024**3
+match=re.fullmatch(r'/run/cordiss-volume-([a-f0-9]{32})/cordiss-image-stage-[a-f0-9]{32}',stage);assert match and 0<size<2*1024**3
 b=[cli,'--config','/data/cordiss/ops/.empty-docker-config','--host','unix:///run/docker.sock']
 def inspect(kind,name):return json.loads(subprocess.check_output(b+[kind,'inspect',name],stderr=subprocess.DEVNULL,timeout=10))[0]
 before=inspect('container',cid);assert before['Image']==old and before['State']['Running'] and before['State'].get('Health',{}).get('Status')=='healthy' and not os.path.lexists('/data/cordiss/ops/nas-maintenance.gate')
 assert subprocess.run(b+['image','inspect',tag],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10).returncode!=0
-opsinfo=os.lstat('/data/cordiss/ops');assert stat.S_ISDIR(opsinfo.st_mode) and not stat.S_ISLNK(opsinfo.st_mode) and opsinfo.st_uid==0 and stat.S_IMODE(opsinfo.st_mode)==0o700
-data=os.statvfs('/data/docker_data');ops=os.statvfs('/data/cordiss/ops');free=lambda x:x.f_bavail*x.f_frsize
-if os.stat('/data/docker_data').st_dev==os.stat('/data/cordiss/ops').st_dev:assert free(data)>2*size+384*1024**2
+root=os.path.dirname(stage);opsinfo=os.lstat(root);mapper=os.stat('/dev/mapper/cordiss-volume-'+match.group(1))
+mounts=[line for line in open('/proc/self/mountinfo') if line.split(' - ')[0].split()[4]==root]
+assert stat.S_ISDIR(opsinfo.st_mode) and opsinfo.st_uid==0 and not opsinfo.st_mode&0o022 and stat.S_ISBLK(mapper.st_mode) and opsinfo.st_dev==mapper.st_rdev and len(mounts)==1 and mounts[0].split(' - ')[1].split()[0]=='ext4'
+data=os.statvfs('/data/docker_data');ops=os.statvfs(root);free=lambda x:x.f_bavail*x.f_frsize
+if os.stat('/data/docker_data').st_dev==opsinfo.st_dev:assert free(data)>2*size+384*1024**2
 else:assert free(data)>size+384*1024**2 and free(ops)>size+128*1024**2
 os.mkdir(stage,0o700);path=stage+'/image.tar'
 try:

@@ -1,11 +1,33 @@
 import ast,hashlib,json,os,pathlib,runpy,subprocess,tempfile,unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 from core import Journal,ReleaseError,cutover,write_json
 from nas import NasAdapter
 from release_profile import load_profile,record_success
 from source_build import source_context,static_cache
+from target_image import transfer
 
 class FullSourceTests(unittest.TestCase):
+ def test_target_image_stages_on_verified_encrypted_volume(self):
+  with tempfile.TemporaryDirectory() as directory:
+   root=pathlib.Path(directory);volume='d'*32
+   class Adapter:
+    host={'dockerCli':'/fixture/docker','volumeId':volume};live_cid='a'*64;live_image='sha256:'+'b'*64;runid='e'*32
+    calls=0
+    def ssh_json(self,code,payload,timeout):
+     compile(code,'target-check','exec');self.calls+=1
+     if self.calls==1:return {'status':'image_presence_checked','image':None}
+     self_case.assertEqual(payload['stagingRoot'],'/run/cordiss-volume-'+volume)
+     self_case.assertEqual(payload['volumeId'],volume)
+     return {'status':'capacity_checked','sufficient':False}
+   self_case=self
+   info=[{'RootFS':{'Layers':[]},'Architecture':'arm64','Os':'linux','Config':{}}]
+   def save(args,**kwargs):
+    pathlib.Path(args[args.index('-o')+1]).write_bytes(b'fixture image');return SimpleNamespace(returncode=0)
+   build={'dockerContext':'fixture','image':'sha256:'+'c'*64,'commit':'f'*40,'tag':'fixture'}
+   with patch('target_image.subprocess.check_output',return_value=json.dumps(info).encode()),patch('target_image.subprocess.run',side_effect=save):
+    with self.assertRaisesRegex(ReleaseError,'insufficient_target_space'):transfer(Adapter(),build,root)
+
  def test_git_archive_includes_new_scripts_without_a_whitelist(self):
   with tempfile.TemporaryDirectory() as directory:
    root=pathlib.Path(directory);repo=root/'repo';repo.mkdir();(repo/'scripts').mkdir();(repo/'src').mkdir();(repo/'test').mkdir()
