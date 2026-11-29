@@ -4,12 +4,13 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
+import { buffer } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import test from 'node:test'
 import { openIdentityStore } from '@personal-platform/identity-plugin'
 import { createStorageService } from '@personal-platform/storage'
-import { archiveLimits, createArchive, planArchive, readArchiveTree } from '../plugins/backups/archive.js'
+import { createArchive, planArchive, readArchiveTree } from '../plugins/backups/archive.js'
 import { startApplication } from '../src/application.js'
 import { administratorPermissions } from '../src/configuration.js'
 
@@ -42,13 +43,13 @@ function extractFiles(archive) {
   return files
 }
 
-test('backup planning rejects excess payloads and unsafe archive path segments', async () => {
+test('backup planning permits large files and rejects unsafe archive path segments', async () => {
   const signal = new AbortController().signal
   const entry = { id: 'fixture', name: 'fixture.txt', kind: 'file', size: 1 }
   const plan = replacement => planArchive({
     list: async () => [{ ...entry, ...replacement }], parentId: null, excludedRoot: '.cordiss-backups', signal,
   })
-  await assert.rejects(plan({ size: archiveLimits.bytes + 1 }), { code: 'backup_too_large' })
+  assert.equal((await plan({ size: 80 * 1024 ** 2 })).entries[0].entry.size, 80 * 1024 ** 2)
   await assert.rejects(plan({ name: '../escaped.txt' }), { code: 'invalid_input' })
 })
 
@@ -56,14 +57,19 @@ test('only bounded regular entries in a complete archive can be restored', async
   const signal = new AbortController().signal
   const entry = { id: 'source', name: 'fixture.txt', kind: 'file', size: 1 }
   async function archive(path) {
-    const { chunks } = await createArchive({
+    return buffer(createArchive({
       entries: [{ entry, path }],
       read: async () => ({ entry, stream: Readable.from([Buffer.from('x')]) }),
-      signal, reportProgress() {},
-    })
-    return Buffer.concat(chunks)
+      signal, reportProgress() {}, authorize: async () => true,
+    }))
   }
-  const read = value => readArchiveTree(Readable.from([value]), signal)
+  const read = async value => {
+    const items = []
+    for await (const item of readArchiveTree(Readable.from([value]), signal)) {
+      items.push(item.kind === 'file' ? { path: item.path, kind: item.kind, bytes: await buffer(item.body) } : item)
+    }
+    return items
+  }
   assert.deepEqual(await read(await archive('fixture.txt')), [{ path: ['fixture.txt'], kind: 'file', bytes: Buffer.from('x') }])
   for (const path of ['../escape.txt', 'nested-without-parent/fixture.txt', '/absolute.txt']) {
     await assert.rejects(read(await archive(path)), { code: 'backup_invalid_archive' })

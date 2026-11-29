@@ -9,5 +9,19 @@ dist*
 *.log
 **/.DS_Store
 
+# Runtime images do not contain local release tooling, tests, or demo hosts.
+scripts/cordiss-release
+docs
+test
+**/test
+**/tests
+**/__tests__
+**/fixtures
+**/__fixtures__
+**/*.test.*
+**/*.spec.*
+**/demo
+**/demo-storage.js
+
 # Offline credential cutover archives may contain private databases and keys.
 **/.cordiss-credential-backup-*

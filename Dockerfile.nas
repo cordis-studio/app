@@ -25,7 +25,8 @@ COPY --from=build --chown=0:0 /app /app
 COPY --from=mihomo /mihomo /usr/local/bin/mihomo
 ARG CORDISS_GATEWAY_CERT_SHA
 ARG CORDISS_GATEWAY_PORT=18444
-RUN mkdir -p /data && chown node:node /data && chmod 700 /data \
+RUN chmod -R go-w /app \
+    && mkdir -p /data && chown node:node /data && chmod 700 /data \
     && node --input-type=module -e "import {verifySftpDependencySeal} from './src/sftp-dependency-seal.js'; await verifySftpDependencySeal()" \
     && node scripts/seal-google-only-release.mjs /app /app/scripts/nas-storage-preflight.mjs "$CORDISS_GATEWAY_PORT" "$CORDISS_GATEWAY_CERT_SHA"
 ENV NODE_ENV=production CORDISS_DATA_DIR=/data CORDISS_BIND_HOST=0.0.0.0 \

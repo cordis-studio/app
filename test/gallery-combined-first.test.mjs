@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import test from 'node:test'
+import { createPhotoCatalog } from '../plugins/media/photo-catalog.js'
+import { createGalleryInitialRequest } from '../plugins/media/gallery-initial-request.js'
+
+const principal = { id: 'synthetic-user', kind: 'user', credential: { kind: 'session' }, permissions: [], groupIds: ['synthetic-group'] }
+const sourceId = 'photo-fixture'
+const entries = [{ name: 'fixture-dir', kind: 'directory' }, { name: 'fixture.png', kind: 'file', size: 16, updatedAt: '2026-01-01T00:00:00.000Z' }]
+function fixture({ listGate, cache } = {}) {
+  let calls = 0, binding = 'v1', listAborted = false
+  const provider = {
+    async sources() { return [{ id: sourceId, label: 'fixture', kind: 'virtual' }] },
+    async resolve({ sourceId: id }) { return { id, label: 'fixture', kind: 'virtual', binding } },
+    async list({ signal }) {
+      calls++
+      if (listGate) await new Promise((resolve, reject) => {
+        const abort = () => { listAborted = true; reject(signal.reason) }
+        signal.addEventListener('abort', abort, { once: true })
+        listGate.promise.then(() => { signal.removeEventListener('abort', abort); resolve() })
+        if (signal.aborted) abort()
+      })
+      signal.throwIfAborted(); return { entries, nextCursor: null }
+    },
+    async open() { return { body: Readable.from([]) } },
+    ...(cache && { cache }),
+  }
+  return { provider, calls: () => calls, change: () => { binding = 'v2' }, listAborted: () => listAborted }
+}
+const args = (signal, reauthorize = async () => true) => ({ principal, sourceId, signal, reauthorize, virtualOnly: true })
+
+test('one authenticated first request projects folders and photos from one provider listing', async t => {
+  const f = fixture(), catalog = createPhotoCatalog({ provider: f.provider }); t.after(() => catalog.close())
+  let checks = 0
+  const page = await catalog.firstPage(args(new AbortController().signal, async () => { checks++; return true }))
+  assert.equal(f.calls(), 1)
+  assert.deepEqual(page.entries.map(e => e.label), ['fixture-dir'])
+  assert.deepEqual(page.photos.entries.map(e => e.name), ['fixture.png'])
+  assert.ok(checks >= 5, 'both projections and final publication recheck authorization')
+  await catalog.firstPage(args(new AbortController().signal))
+  assert.equal(f.calls(), 2, 'completed requests do not share data')
+})
+
+test('concurrent requests do not share data across authenticated requests', async t => {
+  const gate = Promise.withResolvers(), f = fixture({ listGate: gate }), catalog = createPhotoCatalog({ provider: f.provider })
+  t.after(() => catalog.close())
+  const first = catalog.firstPage(args(new AbortController().signal)), second = catalog.firstPage(args(new AbortController().signal))
+  while (f.calls() < 2) await new Promise(resolve => setTimeout(resolve, 1))
+  assert.equal(f.calls(), 2)
+  gate.resolve()
+  await Promise.all([first, second])
+})
+
+test('first photo projection never waits for a second provider window', async t => {
+  let calls = 0
+  const f = fixture()
+  f.provider.list = async () => { calls++; return { entries: [{ name: 'fixture-dir', kind: 'directory' }], nextCursor: '500' } }
+  const catalog = createPhotoCatalog({ provider: f.provider }); t.after(() => catalog.close())
+  const page = await catalog.firstPage(args(new AbortController().signal))
+  assert.equal(calls, 1); assert.equal(page.entries.length, 1)
+  assert.equal(page.photos.entries.length, 0); assert.ok(page.photos.nextCursor)
+})
+
+test('revocation and source changes during listing do not publish either projection', async t => {
+  for (const mode of ['session', 'source']) {
+    const gate = Promise.withResolvers(), f = fixture({ listGate: gate }), catalog = createPhotoCatalog({ provider: f.provider })
+    t.after(() => catalog.close())
+    let allowed = true
+    const pending = catalog.firstPage(args(new AbortController().signal, async () => allowed))
+    while (f.calls() === 0) await new Promise(resolve => setTimeout(resolve, 1))
+    if (mode === 'session') allowed = false; else f.change()
+    gate.resolve()
+    await assert.rejects(pending, error => mode === 'session' ? error.code === 'forbidden' : error.code === 'conflict')
+  }
+})
+
+test('slow photo cache does not delay folders or force a second listing', async t => {
+  let cacheAborted = false
+  const f = fixture({ cache: ({ signal }) => new Promise((resolve, reject) => {
+    const abort = () => { cacheAborted = true; reject(signal.reason) }
+    signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort()
+  }) })
+  const catalog = createPhotoCatalog({ provider: f.provider }); t.after(() => catalog.close())
+  const started = performance.now(), page = await catalog.firstPage(args(new AbortController().signal))
+  assert.deepEqual(page.entries.map(e => e.label), ['fixture-dir'])
+  assert.equal(page.photos, undefined); assert.equal(f.calls(), 1)
+  assert.ok(performance.now() - started < 500, 'slow photo projection is bounded after folders are ready')
+  assert.equal(cacheAborted, true)
+})
+
+test('deferred work keeps its concurrency slot until cancellation settles', async t => {
+  const gate = Promise.withResolvers(), f = fixture({ cache: () => gate.promise }), catalog = createPhotoCatalog({ provider: f.provider })
+  t.after(() => { gate.resolve(null); catalog.close() })
+  await catalog.firstPage(args(new AbortController().signal))
+  await catalog.firstPage(args(new AbortController().signal))
+  await assert.rejects(catalog.firstPage(args(new AbortController().signal)), { code: 'unavailable' })
+  gate.resolve(null)
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { await catalog.directories(args(new AbortController().signal)); return }
+    catch (error) { if (error.code !== 'unavailable') throw error; await new Promise(resolve => setTimeout(resolve, 1)) }
+  }
+  assert.fail('canceled projection did not release its concurrency slot')
+})
+
+test('frontend consumers share one in-flight request and cancellation is independent', async () => {
+  const gate = Promise.withResolvers(); let calls = 0, underlying
+  const take = createGalleryInitialRequest(signal => { calls++; underlying = signal; return gate.promise })
+  const a = new AbortController(), b = new AbortController()
+  const folders = take('directories', a.signal), photos = take('photos', b.signal)
+  await Promise.resolve(); a.abort()
+  await assert.rejects(folders)
+  assert.equal(underlying.aborted, false)
+  gate.resolve({ entries: [], nextCursor: null, photos: { entries: [{ name: 'fixture.png' }], nextCursor: null } })
+  assert.equal((await photos).entries.length, 1); assert.equal(calls, 1)
+  assert.equal(take('photos', new AbortController().signal), null, 'retries use the ordinary endpoint')
+})
+
+test('a consumer arriving after completion uses its ordinary endpoint', async () => {
+  const take = createGalleryInitialRequest(async () => ({ entries: [], photos: { entries: [] } }))
+  assert.deepEqual(await take('photos', new AbortController().signal), { entries: [] })
+  assert.equal(take('directories', new AbortController().signal), null)
+})
+
+test('aborting both frontend consumers cancels the underlying request', async () => {
+  let underlying, calls = 0
+  const take = createGalleryInitialRequest(signal => { calls++; underlying = signal; return new Promise(() => {}) })
+  const a = new AbortController(), b = new AbortController()
+  const folders = take('directories', a.signal), photos = take('photos', b.signal)
+  await Promise.resolve(); a.abort(); b.abort()
+  await Promise.all([assert.rejects(folders), assert.rejects(photos)])
+  assert.equal(calls, 1); assert.equal(underlying.aborted, true)
+})
