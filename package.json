@@ -23,12 +23,16 @@
     "build:catalog": "node scripts/build-catalog.mjs",
     "prestart": "npm run build",
     "start": "node src/main.js",
-    "test": "node --test test/*.test.js && npm run test --workspaces --if-present",
-    "test:browser": "npm run build && node --test scripts/verify-browser.mjs",
+    "test": "node scripts/run-regression.mjs",
+    "test:browser": "node scripts/run-regression.mjs --browser",
     "account:init": "node scripts/bootstrap-account.mjs",
     "account:reset": "node scripts/reset-account.mjs",
     "test:product": "npm run build && node --test scripts/verify-product-browser.mjs scripts/verify-overview-browser.mjs scripts/verify-passkey-browser.mjs scripts/verify-sso-browser.mjs",
-    "plugin:watch": "node scripts/watch-plugin.mjs"
+    "plugin:watch": "node scripts/watch-plugin.mjs",
+    "test:p0": "node scripts/run-regression.mjs --tier p0",
+    "test:p2": "node scripts/run-regression.mjs --tier p2",
+    "test:catalog": "node scripts/run-regression.mjs --catalog",
+    "test:full": "node scripts/run-regression.mjs --full"
   },
   "dependencies": {
     "@cordiss/plugin-sdk": "1.0.0",
