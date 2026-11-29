@@ -1,4 +1,4 @@
-import { originCookieName } from '../plugins/identity/src/origins.js'
+import { sessionCookieName } from '../plugins/identity/src/http.js'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -90,7 +90,7 @@ test('runs identity, files, vault, device and API key actions in the same applic
   assert.equal(principal.id, administrator.id)
   assert.equal(principal.credential.kind, 'session')
   const cookie = login.headers.get('set-cookie')
-  assert.ok(cookie?.startsWith(originCookieName(origin, 'session') + '=') && cookie.includes('HttpOnly') && cookie.includes('SameSite=Strict'),
+  assert.ok(cookie?.startsWith(sessionCookieName(origin) + '=') && cookie.includes('HttpOnly') && cookie.includes('SameSite=Strict'),
     'Loopback login must set a host-bound HttpOnly session cookie')
   const session = cookie.split(';', 1)[0]
   const browser = (path, { method = 'GET', input, headers = {}, body } = {}) => {

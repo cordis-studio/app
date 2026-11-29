@@ -11,6 +11,11 @@ dist*
 
 # Runtime images do not contain local release tooling, tests, or demo hosts.
 scripts/cordiss-release
+scripts/verify-*
+!scripts/verify-google-only-release.mjs
+scripts/test-*
+scripts/run-regression.mjs
+scripts/fixtures
 docs
 test
 **/test

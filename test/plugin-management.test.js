@@ -64,7 +64,7 @@ async function fixture(t, source = backend, configSchema) {
     description: 'Fixture description', config: { privateSetting: true } }]
   let promote = false
 
-  async function boot() {
+  async function boot({ releaseManaged } = {}) {
     const catalog = createLocalPluginCatalog({
       async mountBackend({ modulePath, manifest, grants, config }) {
         const { default: definition } = await import(pathToFileURL(modulePath).href)
@@ -79,6 +79,7 @@ async function fixture(t, source = backend, configSchema) {
       core: [{ id: 'identity', version: '0.1.0', label: 'Identity' },
         ...(promote ? [{ id: 'store-fixture', version: '1.2.3', label: 'Built-in fixture' }] : [])],
       bundledCore: promote ? [{ ...candidates[0], id: 'store-fixture' }] : [],
+      releaseManaged,
     })
     const address = await host.listen(0)
     const origin = 'http://127.0.0.1:' + address.port
@@ -88,7 +89,7 @@ async function fixture(t, source = backend, configSchema) {
       await host.close()
     }
     shutdowns.push(close)
-    await host.mountPlugin('identity', identity, { databasePath, origin, resolveRequestOrigin: host.resolveRequestOrigin, respond: httpResponse })
+    await host.mountPlugin('identity', identity, { databasePath, origin, respond: httpResponse })
     await manager.start()
     await host.mountPlugin('plugin-manager', manager.component)
     const request = (pathname, options) => fetch(origin + pathname, options)
@@ -113,6 +114,59 @@ async function fixture(t, source = backend, configSchema) {
 
   return { boot, dataDirectory, packageDirectory, apiKey, candidate: candidates[0], promote: () => { promote = true } }
 }
+
+test('release-managed source activates only for the matching installed revision and leaves rollback data intact', async t => {
+  const schema = { type: 'object', properties: { port: { type: 'integer', minimum: 1, default: 3000 } },
+    required: ['port'], additionalProperties: false }
+  const { boot, dataDirectory, packageDirectory } = await fixture(t, backend, schema)
+  const first = await boot(), session = await first.login(administrator)
+  assert.equal((await first.admin('install', 'store-fixture', session)).status, 200)
+  const update = (running, cookie) => running.request(prefix + 'config/store-fixture', {
+    method: 'POST', headers: { Origin: running.origin, Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value: { port: 4567 }, revision: 0 }),
+  })
+  assert.equal((await update(first, session)).status, 200)
+  const revision = first.catalog.list().find(item => item.manifest.id === 'store-fixture').revision
+  const root = join(dataDirectory, 'plugin-manager/store-fixture')
+  const oldRecord = await readFile(join(root, 'installed.json'), 'utf8')
+  const oldPackage = await readFile(join(root, 'package/backend.mjs'), 'utf8')
+  await first.close()
+  const manifestPath = join(packageDirectory, 'cordiss.plugin.json'), manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  manifest.version = '1.2.4'; await writeFile(manifestPath, JSON.stringify(manifest))
+  await writeFile(join(packageDirectory, 'backend.mjs'), backend.replace('ready: true', "ready: 'updated'"))
+
+  const independent = await boot({ releaseManaged: { 'store-fixture': '0'.repeat(64) } })
+  assert.deepEqual(await (await independent.request('/v1/plugins/store-fixture/ready')).json(), { ready: true })
+  await independent.close()
+  const updated = await boot({ releaseManaged: { 'store-fixture': revision } })
+  assert.deepEqual(await (await updated.request('/v1/plugins/store-fixture/ready')).json(), { ready: 'updated' })
+  const updatedSession = await updated.login(administrator)
+  const detail = await (await updated.request(prefix + 'detail/store-fixture', { headers: { Cookie: updatedSession } })).json()
+  assert.deepEqual(detail.configuration.value, { port: 4567 })
+  assert.equal(await readFile(join(root, 'installed.json'), 'utf8'), oldRecord)
+  assert.equal(await readFile(join(root, 'package/backend.mjs'), 'utf8'), oldPackage)
+  await updated.close()
+  const rollback = await boot()
+  assert.deepEqual(await (await rollback.request('/v1/plugins/store-fixture/ready')).json(), { ready: true })
+})
+
+test('release-managed source keeps an installed disabled plugin disabled', async t => {
+  const { boot, dataDirectory, packageDirectory } = await fixture(t)
+  const first = await boot(), session = await first.login(administrator)
+  assert.equal((await first.admin('install', 'store-fixture', session)).status, 200)
+  const revision = first.catalog.list().find(item => item.manifest.id === 'store-fixture').revision
+  assert.equal((await first.admin('disable', 'store-fixture', session)).status, 200)
+  const record = join(dataDirectory, 'plugin-manager/store-fixture/installed.json'), previous = await readFile(record, 'utf8')
+  await first.close()
+  const manifestPath = join(packageDirectory, 'cordiss.plugin.json'), manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  manifest.version = '1.2.4'; await writeFile(manifestPath, JSON.stringify(manifest))
+  await writeFile(join(packageDirectory, 'backend.mjs'), backend.replace('ready: true', "ready: 'updated'"))
+  const next = await boot({ releaseManaged: { 'store-fixture': revision } }), nextSession = await next.login(administrator)
+  const catalog = await (await next.admin('catalog', undefined, nextSession)).json()
+  assert.equal(catalog.installed.find(item => item.id === 'store-fixture').enabled, false)
+  assert.equal((await next.request('/v1/plugins/store-fixture/ready')).status, 404)
+  assert.equal(await readFile(record, 'utf8'), previous)
+})
 
 test('promoting an installed extension to a configurable built-in preserves settings and package', async t => {
   const schema = { type: 'object', properties: { port: { type: 'integer', minimum: 1, default: 3000 } },

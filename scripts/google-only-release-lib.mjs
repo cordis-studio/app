@@ -17,7 +17,7 @@ export const fixed = Object.freeze([
   'node_modules/undici/package.json', 'dist/index.html', 'dist/sw.js', 'dist/manifest.webmanifest',
   'scripts/start-google-only-egress.mjs', 'scripts/google-private-egress-guard.mjs',
   'scripts/verify-google-only-release.mjs', 'scripts/google-only-release-lib.mjs',
-  'scripts/seal-google-only-release.mjs',
+  'scripts/seal-google-only-release.mjs', 'scripts/release-managed-plugins.json',
 ])
 export const invalid = () => new Error('Google-only release verification failed')
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex')

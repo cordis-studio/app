@@ -30,6 +30,7 @@ import { createBackupsPlugin } from '../plugins/backups/index.js'
 import { createDownloadsPlugin } from '../plugins/downloads/index.js'
 import * as externalStorage from '../plugins/external-storage/server.js'
 import { normalizeGoogleGatewayDnsTcp, requireGoogleApiResolution, requireGoogleImageResolution, validateGoogleEgress } from './google-egress.js'
+import { validateReleaseManagedPlugins } from './release-managed-plugins.js'
 
 const vaultGrants = Object.freeze([
   'storage:read:plugin:private-vault',
@@ -123,6 +124,9 @@ export async function startApplication(inputConfig, options = {}) {
   if (sftpPolicyField && (!Object.hasOwn(sftpPolicyField, 'value') || typeof sftpPolicyField.value !== 'function')) {
     throw new Error('Invalid SFTP policy verifier')
   }
+  const releaseManagedField = Object.getOwnPropertyDescriptor(optionsObject, 'releaseManagedPlugins')
+  if (releaseManagedField && !Object.hasOwn(releaseManagedField, 'value')) throw new Error('Invalid release-managed plugins')
+  const releaseManaged = validateReleaseManagedPlugins(releaseManagedField?.value)
   const googleGatewayDnsTcp = normalizeGoogleGatewayDnsTcp(googleDnsTcpField?.value)
   const { webRoot = new URL('../dist/', import.meta.url), internalEgress: requestedEgress,
     guardGatewayResolutionContractVersion } = options
@@ -347,6 +351,7 @@ export async function startApplication(inputConfig, options = {}) {
     manager = createPluginManager({
       catalog, dataDirectory: config.dataDirectory, core: enableLegacyExample ? [...corePlugins, legacyExample] : corePlugins,
       store: config.pluginStore ?? bundledStore, excluded: ['service-health'],
+      releaseManaged: config.pluginStore === undefined ? releaseManaged : undefined,
       preflightUpdate: details => preflightGoogleProxyUpdate(details, internalEgress !== undefined, googleApiResolution, googleDnsTcpSelected, googleImageResolution),
     })
     await manager.start()

@@ -6,6 +6,7 @@ import { PLUGIN_MANIFEST_FILENAME } from '@cordiss/plugin-sdk'
 import Ajv2020 from 'ajv/dist/2020.js'
 import { readLocalPlugin } from '../packages/plugin-sdk/sdk/local-package.mjs'
 import { httpResponse } from './host.js'
+import { validateReleaseManagedPlugins } from './release-managed-plugins.js'
 
 const pluginId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const packageLimit = 64 * 1024 * 1024
@@ -198,13 +199,14 @@ function installedPackageRoot(root, record) {
   return join(root, record.packageRevision, packageFolder)
 }
 
-export function createPluginManager({ catalog, dataDirectory, store = [], core = [], bundledCore = [], excluded = [], preflightUpdate }) {
+export function createPluginManager({ catalog, dataDirectory, store = [], core = [], bundledCore = [], excluded = [], preflightUpdate, releaseManaged }) {
   const directory = join(dataDirectory, 'plugin-manager')
   const sources = new Map()
   const installed = new Map()
   const enabled = new Set()
   const system = new Map(core.map(entry => [entry.id, display(entry, entry)]))
   const excludedIds = new Set(excluded)
+  const releaseManagedPlugins = validateReleaseManagedPlugins(releaseManaged)
   let startPromise
   let queue = Promise.resolve()
   let closed = false
@@ -335,12 +337,36 @@ export function createPluginManager({ catalog, dataDirectory, store = [], core =
           console.error('CordisS skipped an invalid installed plugin record:', id)
         }
       }
-      for (const [id, { record, packageRoot, builtin }] of installed) {
+      // Only a package whose installed revision matches the release's sealed
+      // baseline may use the corresponding bundled build. Its record and
+      // data stay in place, so an older Host can still load the old package.
+      for (const [id, expectedRevision] of Object.entries(releaseManagedPlugins)) {
+        const entry = installed.get(id), source = sources.get(id)
+        if (!entry || entry.builtin || !source) continue
+        const previous = await catalog.prepare(entry.packageRoot, installOptions(entry.record))
+        if (previous.revision !== expectedRevision) continue
+        requireGrants(source.manifest, entry.record)
+        if (Boolean(source.manifest.configSchema) !== Boolean(entry.manifest.configSchema)) throw new Error('Release plugin configuration changed')
+        if (source.manifest.configSchema) validateSettings(source.manifest.configSchema, entry.record.settings)
+        const next = await catalog.prepare(source.directory, installOptions(entry.record))
+        if (next.revision === previous.revision) continue
+        if (preflightUpdate) {
+          const backend = next.manifest.entries.backend
+          await preflightUpdate({ manifest: next.manifest, modulePath: backend && join(source.directory, backend) })
+        }
+        entry.manifest = next.manifest
+        entry.packageRoot = source.directory
+        entry.releaseSnapshot = next
+      }
+      for (const [id, entry] of installed) {
+        const { record, packageRoot, builtin } = entry
         if (builtin || !record.enabled) continue
         try {
-          await catalog.install(packageRoot, installOptions(record))
+          if (entry.releaseSnapshot) await catalog.activate(entry.releaseSnapshot)
+          else await catalog.install(packageRoot, installOptions(record))
           enabled.add(id)
         } catch {
+          if (entry.releaseSnapshot) throw new Error('Release-managed plugin could not start: ' + id)
           console.error('CordisS could not activate an installed plugin:', id)
         }
       }

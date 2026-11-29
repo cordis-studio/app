@@ -1,7 +1,9 @@
 ARG CORDISS_RUNTIME_BASE=node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
-FROM metacubex/mihomo:v1.19.15@sha256:da91cd45f1c96fe964982d7bcf3e7252d122022c65694365f3cd36c76e2d2ebd AS mihomo
+ARG CORDISS_NODE_BASE=node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
+ARG CORDISS_MIHOMO_BASE=metacubex/mihomo:v1.19.15@sha256:da91cd45f1c96fe964982d7bcf3e7252d122022c65694365f3cd36c76e2d2ebd
+FROM ${CORDISS_MIHOMO_BASE} AS mihomo
 
-FROM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS build
+FROM ${CORDISS_NODE_BASE} AS build
 WORKDIR /app
 COPY . .
 # SFTP's reviewed dependency seal requires the pure-JavaScript ssh2 tree.
@@ -23,9 +25,13 @@ RUN if ! command -v cc >/dev/null || ! command -v openssl >/dev/null || ! comman
 WORKDIR /app
 COPY --from=build --chown=0:0 /app /app
 COPY --from=mihomo /mihomo /usr/local/bin/mihomo
+ARG CORDISS_GIT_COMMIT
+LABEL io.cordiss.git-revision="$CORDISS_GIT_COMMIT"
 ARG CORDISS_GATEWAY_CERT_SHA
 ARG CORDISS_GATEWAY_PORT=18444
-RUN chmod -R go-w /app \
+ARG CORDISS_RELEASE_MANAGED=""
+RUN node scripts/write-release-managed-plugins.mjs "$CORDISS_RELEASE_MANAGED" \
+    && chmod -R go-w /app \
     && mkdir -p /data && chown node:node /data && chmod 700 /data \
     && node --input-type=module -e "import {verifySftpDependencySeal} from './src/sftp-dependency-seal.js'; await verifySftpDependencySeal()" \
     && node scripts/seal-google-only-release.mjs /app /app/scripts/nas-storage-preflight.mjs "$CORDISS_GATEWAY_PORT" "$CORDISS_GATEWAY_CERT_SHA"
