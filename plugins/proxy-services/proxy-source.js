@@ -89,10 +89,12 @@ export async function resolvePublicAddresses(host, signal, { allowLoopback = fal
   let answers
   try { answers = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookupHost(host, signal) }
   catch (error) { if (signal.aborted) throw error }
+  signal.throwIfAborted()
   if (answers?.length && answers.every(answer => allowed(answer.address))) return answers
   const fakeOnly = answers?.length && answers.every(answer => /^198\.(?:18|19)\./.test(answer.address))
   if (!isIP(host) && socketPath && (!answers?.length || fakeOnly)) {
     answers = await queryDns(socketPath, host, signal, token)
+    signal.throwIfAborted()
     if (answers.length && answers.every(answer => allowed(answer.address))) return answers
   }
   throw new Error('address_denied')

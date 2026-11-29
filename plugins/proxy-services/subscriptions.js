@@ -155,6 +155,7 @@ async function recheck(context, lifetime) {
 
 const noRuntime = Object.freeze({
   authorize: () => null,
+  internalGrantMatches: () => false,
   managedNodes: () => [],
   managedAggregates: () => [],
   nodeInventory: () => [],
@@ -339,6 +340,14 @@ export async function registerProxySubscriptions(ctx, {
       nodes: [...used].map(id => ({ id, proxy: nodes.get(id) })),
       pools: grants.filter(grant => expandedRoutes(activeAssigned(grant)).length > 1).map(grant => ({ id: grant.id, nodes: expandedRoutes(activeAssigned(grant)) })),
     }
+  }
+
+  function internalGrantMatches(grantId, nodeId) {
+    if (lifetime.signal.aborted) return false
+    const grant = activeGrants.get(grantId)
+    const assigned = assignedNodes(state, grant)
+    return Boolean(eligible(grant) && assigned.length === 1 && assigned[0] === nodeId &&
+      nodes.has(nodeId) && !blocked.has(nodeId))
   }
 
   const parse = (content, allowInsecureTls = false) => parseProxySource(content, { allowPrivateNodes, allowInsecureTls })
@@ -858,6 +867,7 @@ export async function registerProxySubscriptions(ctx, {
 
   return Object.freeze({
     authorize,
+    internalGrantMatches,
     managedNodes() {
       return lifetime.signal.aborted ? [] : state.sources.flatMap(source =>
         source.nodes.filter(node => node.proxy && !blocked.has(node.id)).map(({ id, label, type, proxy }) => ({

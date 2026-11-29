@@ -138,6 +138,9 @@ export async function openMedia(value, options = {}) {
     const next = mediaUrl(new URL(location, current).href, { allowPrivate: options.allowPrivate === true })
     if (current.protocol === 'https:' && next.protocol !== 'https:') throw new Error('Insecure media redirect')
     if (next.origin !== current.origin) {
+      // A body may contain credentials even when authentication headers do not.
+      // No cross-origin target is authorized to receive it by this request.
+      if (body !== undefined && body !== null) throw new Error('Cross-origin redirects with request bodies are not permitted')
       headers = Object.fromEntries(Object.entries(headers).filter(([name]) => !/^(authorization|cookie|x-emby-token|x-emby-authorization)$/i.test(name)))
     }
     if (response.statusCode === 303 || ([301, 302].includes(response.statusCode) && method === 'POST')) { method = 'GET'; body = undefined }

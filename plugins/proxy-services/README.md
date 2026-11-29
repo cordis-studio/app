@@ -74,8 +74,11 @@ DNS 覆写、统一延迟及链式代理编辑仅在 CordisS 自有内核开放�
 | `CORDISS_PROXY_BIND_PORT` | 网关内部监听端口，默认使用网关 URL 的端口。 |
 | `CORDISS_PROXY_TLS_CERT_FILE`、`CORDISS_PROXY_TLS_KEY_FILE` | 可选 TLS 证书链和私钥的绝对路径。直接绑定非回环地址时必填。也可在同机入口终止 TLS 后转发到回环网关，入口必须支持 HTTP CONNECT。 |
 | `CORDISS_PROXY_SUBSCRIPTION_EGRESS` | 可选值 `loopback`：URL 订阅经 `HTTPS_PROXY` 指定的已鉴权 CordisS 回环网关下载。必须是回环 HTTP URL 和有效 Basic 凭据；配置错误、地址变化或网关不可用时刷新失败，不回退直连。省略时沿用原先直连方式。 |
+| `CORDISS_INTERNAL_PROXY_TLS_PORT`、`CORDISS_INTERNAL_PROXY_TLS_CERT_FILE`、`CORDISS_INTERNAL_PROXY_TLS_KEY_FILE`、`CORDISS_INTERNAL_PROXY_GRANT_ID`、`CORDISS_INTERNAL_PROXY_NODE_ID` | 可选的独立内部 TLS 入口，五项必须同时设置；端口须与原网关绑定端口不同，证书和私钥须使用绝对路径。grant 须已分配且恰好只分配指定的一个普通节点。该入口只绑定 `127.0.0.1`，证书应包含 `127.0.0.1` IP SAN，客户端必须显式信任证书。内部入口不更改原网关或订阅下发地址。 |
 
 网关使用 HTTP 和 CONNECT 转发 TCP；先应用流量规则，代理动作仅通过每次授权的节点出站。直接出站也只允许经解析确认的公网地址。规则或授权变化会关闭受影响的会话。会话和撤销状态保存在一个 CordisS 实例，部署时每个数据目录使用一个实例。工作进程的控制套接字与配置存在宿主的私有临时目录，SOCKS 入站绑定回环且随机鉴权。插件停用或宿主正常关闭时清理进程和文件。节点配置变化时重建工作进程，原工作进程的连接会断开。连接确认所需的 Mihomo API、认证路由和隔离监听参见上游说明。[Mihomo 监听配置](https://wiki.metacubex.one/en/config/inbound/) · [Mihomo 规则](https://wiki.metacubex.one/en/config/rules/)
+
+独立内部入口复用同一授权、路由、DNS 固定地址核对、会话配额与撤销逻辑；其 CONNECT 必须携带恰好一个有效的 `X-CordisS-Expected-IP`，网关复验后仍按原域名应用规则。只有指定 grant 和单一节点得到当前授权、规则决定代理且该节点实际建立转发时才放行；规则决定直连或拒绝、节点不可用或分配改变时内部请求失败，原入口继续按原有规则运行。证书链和私钥必须是末级非符号链接的普通文件，大小分别不超过 256 KiB 和 64 KiB，私钥必须由运行进程的用户拥有且不允许组或其他用户访问。所有上级目录和文件系统须由受信任的管理员保护。任一内部配置不完整、证书不可用或监听失败时，内部入口不可用且网关状态降级，原入口继续服务；内部调用方须拒绝连接失败并且不得回退直连。修复内部配置或证书后需要重新加载插件；插件重载、宿主重启或节点更改可能中断现有隧道。
 
 使用回环网关更新订阅时，订阅服务先验证目标地址，再将原域名和所选地址交给网关复验；网关按原域名与固定地址应用规则。目标服务仍以原域名执行 TLS 校验。该模式不改变保存的规则或授权。进程级安全注入与首次配置参见 [Linux 与 NAS 部署](../../docs/linux-deployment.md)。
 
