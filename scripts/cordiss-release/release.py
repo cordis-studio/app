@@ -4,10 +4,11 @@ from __future__ import annotations
 import argparse,json,os,subprocess,sys,tempfile,time,uuid
 from pathlib import Path
 from core import Journal,ReleaseError,cutover,read_json,require,run_step,write_json
-from release_profile import DEFAULT_PROFILE,load_profile,record_success
+from release_profile import DEFAULT_PROFILE,acquire_operation_lock,load_profile,record_success
 from source_build import build
 from target_image import local_verify,target_verify,transfer
 from nas import NasAdapter
+from retention import cleanup as cleanup_old_candidates,verify_live as verify_retention_live
 
 def parser():
  p=argparse.ArgumentParser(description='Build a complete committed CordisS source tree.')
@@ -60,12 +61,17 @@ def main(argv=None):
   if not args.build_only:require(profile.get('baseRelease') and profile.get('context') and profile.get('hostConfig'),'profile_missing')
  except (ReleaseError,OSError,ValueError,TypeError) as e:
   print(json.dumps({'status':'failed','reason':e.code if isinstance(e,ReleaseError) else 'profile_unverified'}));return 1
- root=make_run(args.work_root or profile.get('runsRoot'));journal=Journal(root/'events.jsonl');adapter=None;cutover_started=False
+ root=make_run(args.work_root or profile.get('runsRoot'));journal=Journal(root/'events.jsonl');adapter=None;cutover_started=False;operation_lock=None;retention=None
  try:
   repo=Path(__file__).resolve().parents[2]
   if not args.build_only:
+   operation_lock=acquire_operation_lock(profile_path)
    base=Path(profile['baseRelease']);adapter=NasAdapter(root,{'base':base},journal,profile['context'],profile['hostConfig'])
    run_step(journal,'target-preflight',adapter.preflight)
+   try:retention=run_step(journal,'cleanup-old-candidates',lambda:cleanup_old_candidates(adapter,profile,root))
+   except ReleaseError as e:
+    run_step(journal,'verify-after-cleanup-uncertainty',lambda:verify_retention_live(adapter))
+    retention={'status':'cleanup_unverified','reason':e.code}
    managed=run_step(journal,'inspect-managed-plugins',adapter.managed_baseline)
    profile['managedBaseline']=managed['plugins']
   built=build(repo,args.ref,root,profile,journal,run_step)
@@ -73,6 +79,7 @@ def main(argv=None):
   run_step(journal,'verify-local-image',lambda:local_verify(built,verify_profile,verify_profile.get('baseRelease'),root,args.verify_current_static))
   result={'status':'built_only','sourceCommit':built['commit'],'image':built['image'],'dirtyTrackedWorktreeIgnored':built['dirtyTrackedWorktree'],'staticCache':built['staticCache']}
   if not args.build_only:
+   result['retention']=retention
    run_step(journal,'load-target-image',lambda:transfer(adapter,built,root))
    verified=run_step(journal,'verify-target-image',lambda:target_verify(adapter,built,root))
    result['localImage']=built['image'];result['image']=built['targetImage'];result['status']='target_prepared';result['servicesSwitched']=False;result['managedPluginIds']=sorted(profile['managedBaseline']);result['managedChanged']=verified['managedChanged'];result['managedUnavailable']=verified['managedUnavailable']
@@ -108,6 +115,7 @@ def main(argv=None):
   if adapter is not None:
    try:adapter.close()
    except Exception:pass
+  if operation_lock is not None:os.close(operation_lock)
   journal.close()
 
 if __name__=='__main__':raise SystemExit(main())

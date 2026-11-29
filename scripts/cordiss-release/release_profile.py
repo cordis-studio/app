@@ -9,6 +9,18 @@ DEFAULT_PROFILE=Path.home()/'.config/cordiss-release/profile.json'
 KEYS={'version','baseRelease','targetImage','context','runsRoot'}
 OPTIONAL={'nodeModules','galleryContext','dockerContext','runtimeBase','runtimeBaseId','staticCache','npmCache','hostConfig'}
 
+def acquire_operation_lock(profile_path):
+ parent=Path(profile_path).parent;info=parent.lstat()
+ require(stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and not info.st_mode&0o022,'profile_unverified')
+ fd=os.open(parent/'nas-operation.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+ try:
+  info=os.fstat(fd);require(stat.S_ISREG(info.st_mode) and info.st_uid==os.getuid() and stat.S_IMODE(info.st_mode)==0o600,'profile_unverified')
+  try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  except BlockingIOError:raise ReleaseError('release_already_running') from None
+  return fd
+ except BaseException:
+  os.close(fd);raise
+
 def release_receipt(base):
  base=Path(base);receipt=read_json(base/'candidate-fixed/target-release-image.json');candidate=read_json(base/'candidates.json')
  require(candidate.get('status')=='candidates_created' and candidate.get('image')==receipt.get('targetConfigId') and
