@@ -15,24 +15,27 @@ export function isObjectId(id) {
 
 function sizedStream(size) {
   let bytes = 0
-  return new Transform({
+  const stream = new Transform({
     writableObjectMode: true,
     transform(value, encoding, done) {
       const chunk = typeof value === 'string' ? Buffer.from(value) : value
       if (!(chunk instanceof Uint8Array)) return done(new ServiceError('invalid_input'))
-      if (chunk.length > size - bytes) return done(new ServiceError('size_mismatch'))
+      if (chunk.length > Number.MAX_SAFE_INTEGER - bytes ||
+          size !== undefined && chunk.length > size - bytes) return done(new ServiceError('size_mismatch'))
       bytes += chunk.length
       done(null, chunk)
     },
     flush(done) {
-      done(bytes === size ? undefined : new ServiceError('size_mismatch'))
+      done(size === undefined || bytes === size ? undefined : new ServiceError('size_mismatch'))
     },
   })
+  return { stream, bytes: () => bytes }
 }
 
 async function writeStaged(body, path, size, signal) {
   const source = body instanceof Readable ? body : Readable.from(body)
-  const input = sizedStream(size)
+  const measured = sizedStream(size)
+  const input = measured.stream
   const fail = () => input.destroy(new ServiceError('io_error'))
   const onClose = () => {
     source.removeListener('error', fail)
@@ -47,6 +50,7 @@ async function writeStaged(body, path, size, signal) {
     else if (source.destroyed) fail()
     else source.pipe(input)
     await writing
+    return measured.bytes()
   } finally {
     // A caller-owned iterator can remain blocked in next() after its stream is
     // destroyed. Detach it without keeping any destination file open.
@@ -104,6 +108,7 @@ export async function openLocalStorage(directory, preparedLease) {
   }
 
   return {
+    rangeReadContractVersion: 1,
     async readInventory() {
       const snapshot = await readSnapshot(snapshotPath)
       if (snapshot === null && (await readdir(blobs)).some(isObjectId)) {
@@ -167,11 +172,14 @@ export async function openLocalStorage(directory, preparedLease) {
       if (failure) throw failure
     },
 
-    async readBlob(id, size) {
-      const source = (await openBlob(id, size)).createReadStream()
+    async readBlob(id, size, range) {
+      const handle = await openBlob(id, size)
+      let source
+      try { source = handle.createReadStream(range ? { start: range.start, end: range.end } : undefined) }
+      catch (error) { await handle.close(); throw error }
       const stream = wrapDownload(source)
       const done = Promise.allSettled([finished(source), finished(stream)])
-      return { stream, done }
+      return { stream, done, ...(range && { range: { start: range.start, end: range.end } }) }
     },
 
     close: lease.close,

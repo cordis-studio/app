@@ -1,6 +1,6 @@
 {
   "id": "media-subscriptions",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "sdkVersion": "1.0.0",
   "entries": { "backend": "dist/backend.mjs", "browser": "dist/browser.mjs", "styles": ["dist/style.css"] },
   "permissions": ["storage:access"],

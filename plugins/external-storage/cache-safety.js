@@ -60,6 +60,9 @@ export function openCacheSafety(store) {
     failClosed() { writable = false },
     read,
     epoch(source) { return read(source, (_root, epoch) => epoch) },
+    // Read the shared epoch from an already-open plugin-state transaction.
+    // This does not mutate or fence the cloud cache when a photo operation fails.
+    epochFrom(root, source) { return get(root, source) },
     denied(source) { return read(source, root => root.externalCacheSafety.sources[source]?.denied === true) },
     update(source, expected, mutate) { return transaction(root => {
       if (JSON.stringify(get(root, source)) !== JSON.stringify(expected)) return fail()

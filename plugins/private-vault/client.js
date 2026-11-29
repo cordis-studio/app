@@ -1,10 +1,10 @@
 import { MAX_OBJECT_BYTES, MAX_REMOVE_IDS, ROOT_ID, decodeBytes, encodeBytes } from './protocol.js'
 import {
-  VaultError, createEnvelope, decodeJson, encodeJson, fileKey, indexKey, nextHead, openEnvelope,
-  randomId, recoverEnvelope, requireVaultCrypto, seal, unseal, validateNewPassword,
+  VaultError, createEnvelope, decodeJson, derivedChunkId, encodeJson, fileKey, indexKey, nextHead, openEnvelope,
+  recoverEnvelope, requireVaultCrypto, seal, unseal, validateNewPassword,
 } from './crypto.js'
 import {
-  CHUNK_BYTES, createDirectory, createFile, directoryEntries, indexValue, moveEntries, planImport,
+  CHUNK_BYTES, DERIVED_CHUNKS, createDirectory, createFile, directoryEntries, indexValue, moveEntries, planImport,
   publicMetadata, readTree, requireEntryName, requireUniqueName, subtree,
 } from './index-tree.js'
 
@@ -30,18 +30,17 @@ function assertActive(signal) {
 
 async function stageFile(file, item, master, stage, signal) {
   const key = await fileKey(master, item.id)
-  for (let offset = 0; offset < item.size; offset += CHUNK_BYTES) {
+  for (let offset = 0, ordinal = 0; offset < item.size; offset += CHUNK_BYTES, ordinal++) {
     assertActive(signal)
-    const ordinal = item.chunks.length
     const length = chunkLength(item.size, ordinal)
-    const id = randomId()
+    const id = await derivedChunkId(master, item.id, ordinal)
+    assertActive(signal)
     const bytes = new Uint8Array(await file.slice(offset, offset + length).arrayBuffer())
     try {
       assertActive(signal)
       if (bytes.byteLength !== length) throw new VaultError('integrity')
       const encrypted = await seal(key, bytes, 'chunk', item.id, id, ordinal, length, item.size)
       await stage(id, encrypted)
-      item.chunks.push(id)
     } finally {
       bytes.fill(0)
     }
@@ -106,6 +105,9 @@ export function createVaultClient({ request }) {
     const operations = {
       stage(id, bytes) {
         return call({ op: 'stage', transaction, id, data: encodeBytes(bytes) }, signal)
+      },
+      stageRemove(remove) {
+        return call({ op: 'stage-remove', transaction, remove }, signal)
       },
       async commit(id, expected, bytes, remove = []) {
         const { version } = await call({
@@ -268,14 +270,17 @@ export function createVaultClient({ request }) {
         const file = byId.get(id)
         if (file?.kind !== 'file') throw new VaultError('missing')
         let chunkKey = await fileKey(master, file.id)
+        let chunkAddressMaster = file.chunkScheme === DERIVED_CHUNKS ? master : undefined
         assertActive(signal)
 
         let ordinal = 0
+        const chunkCount = Math.ceil(file.size / CHUNK_BYTES)
         const reader = new AbortController()
         const downloadSignal = AbortSignal.any([signal, reader.signal])
         let output
         function release() {
           chunkKey = undefined
+          chunkAddressMaster = undefined
           output = undefined
           signal.removeEventListener('abort', revoke)
           reader.abort()
@@ -291,12 +296,14 @@ export function createVaultClient({ request }) {
           },
           async pull(controller) {
             try {
-              if (ordinal === file.chunks.length) {
+              if (ordinal === chunkCount) {
                 controller.close()
                 release()
                 return
               }
-              const chunkId = file.chunks[ordinal]
+              const chunkId = chunkAddressMaster
+                ? await derivedChunkId(chunkAddressMaster, file.id, ordinal)
+                : file.chunks[ordinal]
               const length = chunkLength(file.size, ordinal)
               const { bytes } = await existing(chunkId, downloadSignal)
               if (bytes.byteLength !== length + 28) throw new VaultError('integrity')
@@ -317,11 +324,28 @@ export function createVaultClient({ request }) {
         }, { highWaterMark: 0 })
       },
       async remove(id) {
-        const { key } = activeKeys()
+        const { key, master } = activeKeys()
         const tree = await readIndex(indexId, key, signal)
-        const { entries, chunks } = subtree(tree, id)
-        if (chunks.length > MAX_REMOVE_IDS) throw new VaultError('limit')
-        await publishIndex(key, tree.version, entries, chunks)
+        const { entries, files } = subtree(tree, id)
+        const encrypted = await writeIndex(indexId, key, entries)
+        await transact(signal, async ({ stageRemove, commit }) => {
+          let remove = []
+          for (const file of files) {
+            const count = Math.ceil(file.size / CHUNK_BYTES)
+            for (let ordinal = 0; ordinal < count; ordinal++) {
+              assertActive(signal)
+              if (remove.length === MAX_REMOVE_IDS) {
+                await stageRemove(remove)
+                remove = []
+              }
+              const chunkId = file.chunkScheme === DERIVED_CHUNKS
+                ? await derivedChunkId(master, file.id, ordinal)
+                : file.chunks[ordinal]
+              remove.push(chunkId)
+            }
+          }
+          await commitAndConfirm(commit, indexId, tree.version, encrypted, signal, remove)
+        })
       },
     }
 

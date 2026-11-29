@@ -65,7 +65,7 @@ export function registerVaultFileActions(browser, { ui, icon, useTranslation, pe
         password = ''
         layer = await unlock
         await moveIntoVault({
-          context, layer, signal, largeFileDownloadAvailable: typeof globalThis.showSaveFilePicker === 'function',
+          context, layer, signal,
           list: (parentId, signal) => request('storage', source, { parameters: { parentId: parentId ?? undefined }, signal }),
           async download(id, signal) {
             const response = await request('storage', `${source}/${encodeURIComponent(id)}/content`, { raw: true, signal })
@@ -102,7 +102,7 @@ export function registerVaultFileActions(browser, { ui, icon, useTranslation, pe
             return
           }
           setPhase(['unverified', 'changed', 'retained', 'unknown'].includes(code) ? 'terminal' : 'ready')
-          setError(['limit', 'downloadLimit', 'changed', 'unverified', 'unsupported', 'retained', 'unknown', 'duplicate'].includes(code)
+          setError(['changed', 'unverified', 'unsupported', 'retained', 'unknown', 'duplicate'].includes(code)
             ? `vault.transfer.${code}` : layer ? 'vault.transfer.failed' : 'vault.error.unlock')
         }
       } finally {

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { constants, accessSync, chmodSync, closeSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from 'node:fs'
+import { constants, chmodSync, closeSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -63,29 +63,11 @@ function noProxy(environment) {
   return tokens.join(',')
 }
 
-function applicationEntry(environment) {
-  const preflight = environment.CORDISS_INTERNAL_EGRESS_PREFLIGHT
-  if (preflight === undefined) return resolve(fileURLToPath(new URL('../src/main.js', import.meta.url)))
-  // Keep the application's storage root on the exact path checked by the NAS entrypoint.
-  const dataRoot = '/data'
-  if (preflight !== '1' || environment.CORDISS_DATA_DIR !== dataRoot || !lstatSync(dataRoot).isDirectory()) {
-    throw new Error('invalid')
-  }
-  const run = '/run'
-  const entry = '/run/cordiss-preflight.mjs'
-  const directory = lstatSync(run), script = lstatSync(entry)
-  if (!directory.isDirectory() || !script.isFile() || directory.uid !== 0 || script.uid !== 0 ||
-      ((directory.mode | script.mode) & 0o022) !== 0) throw new Error('invalid')
-  accessSync(entry, constants.R_OK)
-  return entry
-}
-
 async function main() {
   const [major, minor] = process.versions.node.split('.').map(Number)
   if (major < 22 || (major === 22 && minor < 21) || process.execArgv.length ||
       ['NODE_OPTIONS', 'NODE_DEBUG', 'NODE_DEBUG_NATIVE', 'DEBUG', 'SSLKEYLOGFILE'].some(key => process.env[key]) ||
       process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw new Error('invalid')
-  const app = applicationEntry(process.env)
   const port = configuredGateway(process.env)
   const exceptions = noProxy(process.env)
   const credentials = privateCredential(process.env.CORDISS_INTERNAL_EGRESS_FILE)
@@ -122,6 +104,7 @@ async function main() {
     for (const key of ['http_proxy', 'https_proxy', 'all_proxy', 'ALL_PROXY', 'no_proxy', 'CORDISS_INTERNAL_EGRESS_FILE']) {
       delete environment[key]
     }
+    const app = resolve(fileURLToPath(new URL('../src/main.js', import.meta.url)))
     child = spawn(process.execPath, [app], { env: environment, stdio: 'inherit' })
     const result = await new Promise((resolveExit, reject) => {
       child.once('error', reject)

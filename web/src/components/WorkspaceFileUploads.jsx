@@ -40,6 +40,7 @@ export default function WorkspaceFileUploads({ bridge, principal, onUpdated }) {
       const controller = new AbortController()
       checking.current = controller
       try {
+        let hostFileLimit
         if (locationId) {
           const listing = await requestPlugin('host-files', 'listing', {
             parameters: { location: locationId, parentId: parentId ?? undefined },
@@ -49,11 +50,14 @@ export default function WorkspaceFileUploads({ bridge, principal, onUpdated }) {
             setError('uploadForbidden')
             return false
           }
+          const limit = listing.capabilities.maxUploadBytes
+          hostFileLimit = listing.capabilities.uploadSizeLimitKind === 'protocol' ? undefined :
+            Number.isSafeInteger(limit) && limit >= 0 ? limit : 16 * 1024 * 1024
         }
         if (controller.signal.aborted) return false
         const base = locationId ? '/v1/plugins/host-files/upload' : `/v1/plugins/storage/user/${encodeURIComponent(principal.id)}/files`
         return uploads.start(pending, {
-          maxFileBytes: locationId ? 16 * 1024 * 1024 : undefined,
+          maxFileBytes: locationId ? hostFileLimit : undefined,
           urlFor(file) {
             const query = new URLSearchParams({ name: file.name })
             if (parentId != null) query.set('parentId', parentId)

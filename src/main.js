@@ -1,10 +1,17 @@
-import { startApplication } from './application.js'
-import { readConfiguration } from './configuration.js'
+import { consumeGoogleEgressLaunch, normalizeGoogleGatewayDnsTcp } from './google-egress.js'
+import { createSftpPolicyFileVerifier } from './sftp-policy-file.js'
 
 try {
+  const googleGatewayDnsTcp = normalizeGoogleGatewayDnsTcp(process.env.CORDISS_GOOGLE_GATEWAY_DNS_TCP)
+  delete process.env.CORDISS_GOOGLE_GATEWAY_DNS_TCP
+  const googleEgress = consumeGoogleEgressLaunch(process.env)
+  const [{ startApplication }, { readConfiguration }] = await Promise.all([import('./application.js'), import('./configuration.js')])
   const config = await readConfiguration()
   if (config.proxyDnsSocket && !process.env.CORDISS_PROXY_DNS_SOCKET) process.env.CORDISS_PROXY_DNS_SOCKET = config.proxyDnsSocket
-  const { address, close } = await startApplication(config)
+  const sftpPolicyPath = process.env.CORDISS_SFTP_POLICY_PATH
+  const verifySftpPolicy = sftpPolicyPath ? createSftpPolicyFileVerifier(sftpPolicyPath) : undefined
+  const { address, close } = await startApplication(config, { ...googleEgress, googleGatewayDnsTcp,
+    ...(verifySftpPolicy && { verifySftpPolicy }) })
   const stop = () => close().catch(() => {
     console.error('CordisS shutdown failed')
     process.exitCode = 1

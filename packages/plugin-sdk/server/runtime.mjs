@@ -214,7 +214,7 @@ export async function mountServerPlugin(host, rawManifest, definition, { config,
               !relativePath.split('/').every(segment => routeSegment.test(segment) || parameterSegment.test(segment))) {
             throw new Error('Plugin routes require a relative path inside their plugin namespace')
           }
-          const { method, body, maxBodyBytes, bearer, apiKeyHeader, googleApiKeyHeader, requireHttps, allowLoopbackHttp } = options ?? {}
+          const { method, body, maxBodyBytes, bearer, apiKeyHeader, googleApiKeyHeader } = options ?? {}
           let routeHandler = handler
           if (credentialProvider && typeof handler === 'function') {
             routeHandler = (request, context) => handler(request, context)
@@ -225,8 +225,6 @@ export async function mountServerPlugin(host, rawManifest, definition, { config,
             ...(maxBodyBytes !== undefined && { maxBodyBytes }), ...(bearer !== undefined && { bearer }),
             ...(apiKeyHeader !== undefined && { apiKeyHeader }),
             ...(googleApiKeyHeader !== undefined && { googleApiKeyHeader }),
-            ...(requireHttps !== undefined && { requireHttps }),
-            ...(allowLoopbackHttp !== undefined && { allowLoopbackHttp }),
           }, routeHandler)
         },
         effect(factory, label) {

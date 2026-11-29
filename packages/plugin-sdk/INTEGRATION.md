@@ -29,14 +29,6 @@ await stop()
 
 动作插件声明 `actions: true`，使用 `ctx.platformActions.register(name, metadata, handler)`。ID 由宿主分配为 `<plugin-id>.<name>`。处理器接收已认证的 `{ input, principal }`。只在动作可以安全进入 AI 发现/调用接口时显式设置 `exposeToAi: true`。省略该标志时 SDK 默认传 false。验证时动作宿主允许同源会话调用未开放动作，API Key 发现和调用均过滤未开放动作。动作路由发现、参数及结果校验、用户或服务身份以及 API Key scope 由宿主校验。
 
-### 请求来源和传输策略
-
-路由处理器 context 和动作处理器 call 都包含只读 `trustedOrigin` 与 `trustedTransport`。前者是宿主按真实入口及严格 Host 校验绑定的规范 origin，无法确认时为 `null`；后者为 `https`、`http`、`loopback-development` 或 `null`。不能从 Origin、Host 或转发头自行推断可信传输。插件请求视图不暴露认证头、转发头或内部客户端地址头；`remoteAddress` 由宿主验证绑定，`headersDistinct.origin` 有值时为只读单值数组。
-
-对可能接收密钥或其他要求 HTTPS 的路由或动作，在注册选项显式声明 `requireHttps: true`。宿主在解析 JSON、取得插件 bearer 和执行处理器前强制检查此策略；动作验证入口同样检查。处理器仍应依据 `trustedTransport` 二次复核。服务端提前拒绝不能撤回客户端已经在网络上传出的数据。
-
-`allowLoopbackHttp: true` 只可与 `requireHttps: true` 一起显式声明，默认关闭。只有宿主另行启用 `allowLoopbackSecureContext: true`，且真实 TCP 监听及对端、来源均为回环时才可能产生 `loopback-development`。Unix socket 和非回环 listener 不可启用该例外。本机其他能连接开发端口的进程及其转发者均处于此开发信任边界；生产环境不使用该例外。没有声明的既有 API Key 动作继续按原授权策略运行。
-
 ### 插件管理配置
 
 可以在插件清单用 `configSchema` 声明管理员可编辑的 JSON Schema。管理页复用 `SchemaForm` 渲染字段，宿主在保存时再用 JSON Schema 2020-12 校验。配置根结构是 `type: "object"`，需要声明 `properties` 和 `additionalProperties: false`。支持字符串、布尔值、数字、整数、枚举和枚举多选。`title` 和 `description` 提供字段名称和介绍。初次安装从各字段的 `default` 初始化，因此必填字段同时需要声明默认值。示例可参见 `example/cordiss.plugin.json` 的问候语字段。

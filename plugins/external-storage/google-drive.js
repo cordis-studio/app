@@ -1,11 +1,10 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { isConfidentialBrowserOrigin, isHttpsBrowserOrigin, isLoopbackDevelopmentOrigin } from './trusted-browser-origin.js'
 import { Readable } from 'node:stream'
 import { createGoogleThumbnailTransport, googleThumbnailUrl, readRaster } from './image-proxy.js'
 import { avatarImageDimensions } from './avatar-image.js'
 import { projectGoogleAbout } from './quota.js'
-import { previewByteLimit, rasterMime, thumbnailByteLimit } from './image-types.js'
-import { exceedsMaxDownloadBytes, maxDownloadBytes } from './transfer-limits.js'
+import { rasterMime, thumbnailByteLimit } from './image-types.js'
+import { transferLength } from './transfer-response.js'
 
 const idPattern = /^[A-Za-z0-9_-]{1,256}$/
 const scopeRead = 'https://www.googleapis.com/auth/drive.readonly'
@@ -14,7 +13,6 @@ const tokenUrl = 'https://oauth2.googleapis.com/token'
 const apiRoot = 'https://www.googleapis.com/drive/v3/'
 const folderType = 'application/vnd.google-apps.folder'
 const maxJson = 2 * 1024 * 1024
-const maxFile = 2 * 1024 ** 3
 const hash = value => createHash('sha256').update(value).digest('hex')
 const secret = value => typeof value === 'string' && value.length > 0 && value.length <= 8192 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
@@ -49,6 +47,7 @@ async function rateLimited(response) {
 async function parseResult(response) {
   if (!response.ok) {
     const limited = await rateLimited(response)
+    await response.body?.cancel().catch(() => {})
     const code = limited ? 'upstream_unavailable' : response.status === 401 ? 'credentials_unavailable' : response.status === 403 ? 'forbidden' :
       response.status === 404 ? 'not_found' : response.status === 429 || response.status >= 500 ? 'upstream_unavailable' : 'unavailable'
     throw Object.assign(new Error('provider_unavailable'), { code })
@@ -57,7 +56,7 @@ async function parseResult(response) {
 }
 async function json(response) {
   await parseResult(response)
-  if (Number(response.headers.get('content-length')) > maxJson) throw new Error('response_too_large')
+  if (Number(response.headers.get('content-length')) > maxJson) { await response.body?.cancel().catch(() => {}); throw new Error('response_too_large') }
   const chunks = []; let size = 0
   for await (const chunk of response.body ?? []) { size += chunk.byteLength; if (size > maxJson) throw new Error('response_too_large'); chunks.push(chunk) }
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
@@ -68,11 +67,10 @@ function sourceView(source) {
 }
 function callbackOrigin(origin) {
   const url = new URL(origin)
-  if (url.username || url.password || url.origin !== origin) throw new Error('invalid_origin')
   if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && url.protocol === 'http:') {
-    return url.origin
+    return `http://127.0.0.1:${url.port || '80'}`
   }
-  if (url.protocol !== 'https:') throw new Error('invalid_origin')
+  if (url.protocol !== 'https:' || url.username || url.password || url.origin !== origin) throw new Error('invalid_origin')
   return url.origin
 }
 export function encodeGoogleSegment(entry) {
@@ -95,16 +93,15 @@ export function projectGoogleEntry(entry) {
   // size of the downloaded PDF. An unknown size may still have a usable
   // Content-Length when the user requests the file.
   const native = entry.mimeType.startsWith('application/vnd.google-apps.')
-  const overDownloadLimit = !native && exceedsMaxDownloadBytes(entry.size)
   const download = kind === 'file' && entry.mimeType !== 'application/vnd.google-apps.shortcut' &&
-    entry.capabilities?.canDownload === true && !overDownloadLimit
+    entry.capabilities?.canDownload === true
   let thumbnail = false
   if (kind === 'file' && entry.mimeType !== 'application/vnd.google-apps.shortcut' && typeof entry.thumbnailLink === 'string') {
     try { googleThumbnailUrl(entry.thumbnailLink); thumbnail = true } catch { /* Unsupported hosts use the file icon. */ }
   }
   const version = /^\d{1,32}$/.test(entry.version ?? '') && /^\d{1,32}$/.test(entry.thumbnailVersion ?? '') ?
     entry.version + ':' + entry.thumbnailVersion : null
-  const preview = download && Boolean(rasterMime(entry.mimeType)) && size !== null && size <= previewByteLimit
+  const preview = download && Boolean(rasterMime(entry.mimeType))
   return { id: entry.id, name: entry.name, pathSegment: encodeGoogleSegment(entry), kind, size,
     updatedAt: Number.isFinite(Date.parse(entry.modifiedTime)) ? entry.modifiedTime : null,
     ...(thumbnail && version && { cacheId: entry.id, cacheVersion: version }),
@@ -113,20 +110,8 @@ export function projectGoogleEntry(entry) {
 
 export function registerGoogleDrive(ctx, { store, locations, visible, manager, fetcher, thumbnailTransport = createGoogleThumbnailTransport(), respond, origin, lifecycle, commitSourceChange }) {
   const refreshes = new Map()
-  // Existing grants remain usable without a configured safe callback. The
-  // host validates configured callback origins against its trusted listeners.
-  let callback = null, callbackBase = null
-  try {
-    const resolved = callbackOrigin(origin)
-    callbackBase = new URL(resolved).origin
-    callback = resolved + '/v1/plugins/external-storage/google/callback'
-  }
-  catch { /* No valid callback. */ }
+  const callback = callbackOrigin(origin) + '/v1/plugins/external-storage/google/callback'
   const fail = (code, status = 400) => { throw Object.assign(new Error(code), { code, status }) }
-  const authorizationAvailable = (trustedOrigin, trustedTransport) => Boolean(callback &&
-    (isHttpsBrowserOrigin(trustedOrigin, trustedTransport) && isHttpsBrowserOrigin(callbackBase, 'https') ||
-      isLoopbackDevelopmentOrigin(trustedOrigin, trustedTransport) &&
-        isLoopbackDevelopmentOrigin(callbackBase, 'loopback-development')))
   const currentSource = (id, principal) => {
     const source = locations().find(item => item.id === id && item.type === 'google-drive' && visible(principal, item))
     if (!source) fail('external_source_not_found', 404)
@@ -134,6 +119,7 @@ export function registerGoogleDrive(ctx, { store, locations, visible, manager, f
   }
   const requestJson = async (url, options) => json(await fetcher(url, { ...options, redirect: 'error' }))
   async function token(source, signal) {
+    signal?.throwIfAborted()
     const current = locations().find(item => item.id === source.id && item.type === 'google-drive')
     if (!current || current.google.grantId !== source.google.grantId || !current.google.refreshToken) fail('credentials_unavailable', 503)
     if (current.google.accessToken && current.google.expiresAt > Date.now() + 60000) return current.google.accessToken
@@ -159,6 +145,9 @@ export function registerGoogleDrive(ctx, { store, locations, visible, manager, f
         })
         return value.access_token
       })().finally(() => refreshes.delete(key))
+      // A waiter can abort before it observes this shared refresh; keep the
+      // original promise and its errors while marking a later rejection handled.
+      void pending.catch(() => {})
       refreshes.set(key, pending)
     }
     signal?.throwIfAborted()
@@ -193,13 +182,11 @@ export function registerGoogleDrive(ctx, { store, locations, visible, manager, f
     })
   })
   ctx.platformActions.register('google-start', { title: '连接 Google Drive', description: '为当前账户启动 Google Drive 授权。',
-    permission: 'plugins:develop', exposeToAi: false, readOnly: false, requireHttps: true, allowLoopbackHttp: true,
+    permission: 'plugins:develop', exposeToAi: false, readOnly: false,
     inputSchema: shape({ label: string(100), clientId: string(256), clientSecret: { type: 'string', maxLength: 1024 },
       id: string(40), revision: { type: 'integer', minimum: 0 } }, ['label', 'clientId']),
-    outputSchema: shape({ flowId: string(64), authorizationUrl: string(4096) }) }, async ({ principal, input, reauthorize, trustedOrigin, trustedTransport }) => {
+    outputSchema: shape({ flowId: string(64), authorizationUrl: string(4096) }) }, async ({ principal, input, reauthorize }) => {
     if (!manager(principal) || !await reauthorize()) fail('forbidden', 403)
-    if (!isConfidentialBrowserOrigin(trustedOrigin, trustedTransport)) fail('forbidden', 403)
-    if (!authorizationAvailable(trustedOrigin, trustedTransport)) fail('external_source_unavailable', 503)
     if (!safeName(input.label) || !/^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/.test(input.clientId) ||
         input.clientSecret && !secret(input.clientSecret)) fail('invalid_input')
     const previous = input.id ? currentSource(input.id, principal) : null
@@ -219,14 +206,7 @@ export function registerGoogleDrive(ctx, { store, locations, visible, manager, f
       scope: `${scopeRead} ${scopeFile}`, access_type: 'offline', prompt: 'consent', state, code_challenge: challenge, code_challenge_method: 'S256' })) url.searchParams.set(key, value)
     return { flowId, authorizationUrl: url.href }
   })
-  ctx.platformRoutes.register('google/capabilities', { permission: 'storage:access' }, async (_request, { principal, reauthorize, trustedOrigin, trustedTransport }) => {
-    if (!manager(principal) || typeof reauthorize !== 'function' || await reauthorize() !== true) return respond(403, { error: 'forbidden' })
-    return { authorizationAvailable: authorizationAvailable(trustedOrigin, trustedTransport) }
-  })
-  ctx.platformRoutes.register('google/callback', { public: true, requireHttps: true, allowLoopbackHttp: true },
-  (request, { trustedOrigin, trustedTransport } = {}) => {
-    if (!callback) return respond(503, { error: 'external_source_unavailable' })
-    if (trustedOrigin !== callbackBase || !isConfidentialBrowserOrigin(trustedOrigin, trustedTransport)) return respond(403, { error: 'forbidden' })
+  ctx.platformRoutes.register('google/callback', { public: true }, request => {
     try {
       const params = new URL(request.url, 'http://localhost').searchParams, state = params.get('state'), code = params.get('code'), error = params.get('error')
       if (!/^[A-Za-z0-9_-]{43}$/.test(state ?? '') || params.getAll('state').length !== 1 ||
@@ -243,12 +223,10 @@ export function registerGoogleDrive(ctx, { store, locations, visible, manager, f
     } catch { return respond(400, { error: 'invalid_callback' }) }
   })
   ctx.platformActions.register('google-finish', { title: '完成 Google Drive 连接', description: '完成当前账户的云盘授权。',
-    permission: 'plugins:develop', exposeToAi: false, readOnly: false, requireHttps: true, allowLoopbackHttp: true, inputSchema: shape({ flowId: string(64) }),
+    permission: 'plugins:develop', exposeToAi: false, readOnly: false, inputSchema: shape({ flowId: string(64) }),
     outputSchema: shape({ status: { enum: ['waiting', 'connected', 'denied'] }, source: detailsSchema }, ['status']) },
-  async ({ principal, input, reauthorize, signal, trustedOrigin, trustedTransport }) => {
+  async ({ principal, input, reauthorize, signal }) => {
     if (!manager(principal) || !await reauthorize()) fail('forbidden', 403)
-    if (!isConfidentialBrowserOrigin(trustedOrigin, trustedTransport)) fail('forbidden', 403)
-    if (!authorizationAvailable(trustedOrigin, trustedTransport)) fail('external_source_unavailable', 503)
     const snapshot = store.read().googleFlows?.find(item => same(item.flowHash, hash(input.flowId)) && item.ownerId === principal.id && item.expiresAt > Date.now())
     if (!snapshot) fail('not_found', 404)
     if (snapshot.status === 'waiting' || snapshot.status === 'exchanging') return { status: 'waiting' }
@@ -372,17 +350,14 @@ export function registerGoogleDrive(ctx, { store, locations, visible, manager, f
     }
     const path = native ? `files/${id}/export?mimeType=application%2Fpdf` : `files/${id}?alt=media`
     const response = await parseResult(await api(source, path, { signal, headers: { 'Accept-Encoding': 'identity' } }))
-    let length = response.headers.get('content-length')
-    if (!response.body) fail('unavailable', 502)
-    if (!/^\d+$/.test(length ?? '') && !native && /^\d+$/.test(info.size ?? '')) length = info.size
-    if (!/^\d+$/.test(length ?? '') && native) {
-      const chunks = []; let bytes = 0
-      for await (const chunk of response.body) { bytes += chunk.byteLength; if (bytes > 64 * 1024 * 1024) fail('unavailable', 502); chunks.push(chunk) }
-      const buffer = Buffer.concat(chunks)
-      return { body: Readable.toWeb(Readable.from([buffer])), size: buffer.length, length: String(buffer.length), name: downloadName, native }
+    let length
+    try { length = transferLength(response.headers.get('content-length')) } catch {
+      await response.body?.cancel().catch(() => {}); fail('unavailable', 502)
     }
-    if (!/^\d+$/.test(length ?? '') || Number(length) > maxDownloadBytes) { await response.body.cancel(); fail('unavailable', 502) }
-    return { body: response.body, size: Number(length), length, name: downloadName, native }
+    if (!response.body || ![null, 'identity'].includes(response.headers.get('content-encoding'))) {
+      await response.body?.cancel().catch(() => {}); fail('unavailable', 502)
+    }
+    return { body: response.body, ...length, name: downloadName, native }
   }
   async function imageMetadata(source, segments, signal) {
     const entry = decodeGoogleSegment(segments.at(-1)), id = encodeURIComponent(entry.id)
@@ -425,20 +400,20 @@ export function registerGoogleDrive(ctx, { store, locations, visible, manager, f
     try { return await readRaster(response, type, thumbnailByteLimit, signal, authorize) }
     finally { response.destroy() }
   }
-  async function openPreview(source, segments, signal, authorize) {
+  async function openPreview(source, segments, signal) {
     const info = await imageMetadata(source, segments, signal), mime = rasterMime(info.mimeType)
-    if (!mime || info.capabilities?.canDownload !== true || !/^\d+$/.test(info.size ?? '') || Number(info.size) > previewByteLimit) fail('unsupported_media_type', 415)
+    if (!mime || info.capabilities?.canDownload !== true || info.size !== undefined && (typeof info.size !== 'string' || !/^\d+$/.test(info.size))) fail('unsupported_media_type', 415)
     const response = await parseResult(await api(source, `files/${encodeURIComponent(info.id)}?alt=media`, { signal, headers: { 'Accept-Encoding': 'identity' } }))
-    const length = response.headers.get('content-length')
-    if (!response.body || length !== null && (!/^\d+$/.test(length) || Number(length) !== Number(info.size)) ||
-        ![null, 'identity'].includes(response.headers.get('content-encoding'))) {
-      await response.body?.cancel(); fail('unavailable', 502)
+    let length
+    try { length = transferLength(response.headers.get('content-length')).length } catch {
+      await response.body?.cancel().catch(() => {}); fail('unavailable', 502)
     }
-    try {
-      const image = await readRaster(response.body, mime, previewByteLimit, signal, authorize)
-      if (image.bytes.length !== Number(info.size)) fail('unavailable', 502)
-      return image
-    } finally { await response.body?.cancel().catch(() => {}) }
+    const decimal = value => value.replace(/^0+/, '') || '0'
+    if (!response.body || length !== undefined && info.size !== undefined && decimal(length) !== decimal(info.size) ||
+        ![null, 'identity'].includes(response.headers.get('content-encoding'))) {
+      await response.body?.cancel().catch(() => {}); fail('unavailable', 502)
+    }
+    return { body: response.body, mime, length, expectedSize: info.size }
   }
   async function createFolder(source, parentId, name, signal) {
     if (!(parentId === 'root' || idPattern.test(parentId)) || !safeName(name)) throw new Error('invalid_input')
@@ -448,36 +423,39 @@ export function registerGoogleDrive(ctx, { store, locations, visible, manager, f
     return result.id
   }
   async function uploadFile(source, parentId, entry, stream, signal, authorize) {
-    if (!idPattern.test(parentId) || !safeName(entry.name) || !Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > maxFile) throw new Error('invalid_input')
-    if (!await authorize()) fail('forbidden', 403)
-    const credential = await token(source, signal), url = new URL('https://www.googleapis.com/upload/drive/v3/files')
-    url.searchParams.set('uploadType', 'resumable'); url.searchParams.set('fields', 'id,name,size,md5Checksum')
-    const init = await fetcher(url, { method: 'POST', signal, redirect: 'error', headers: { Authorization: 'Bearer ' + credential,
-      'Content-Type': 'application/json; charset=utf-8', 'X-Upload-Content-Type': 'application/octet-stream', 'X-Upload-Content-Length': String(entry.size) },
-      body: JSON.stringify({ name: entry.name, parents: [parentId] }) })
-    if (!init.ok) { await init.body?.cancel(); throw new Error('upload_unavailable') }
-    const session = new URL(init.headers.get('location') ?? '')
-    if (session.origin !== 'https://www.googleapis.com' || !session.pathname.startsWith('/upload/drive/v3/files') || session.username || session.password || session.hash) throw new Error('invalid_upload_url')
-    const digest = createHash('md5'), sha256 = createHash('sha256'); let bytes = 0, checked = 0
-    const body = Readable.from((async function* () {
-      for await (const chunk of stream) {
-        signal.throwIfAborted(); bytes += chunk.length; digest.update(chunk); sha256.update(chunk)
-        if (bytes > entry.size) throw new Error('source_changed')
-        if (bytes - checked >= 1024 * 1024) { if (!await authorize()) fail('forbidden', 403); checked = bytes }
-        yield chunk
-      }
-      if (bytes !== entry.size) throw new Error('source_changed')
+    try {
+      if (!idPattern.test(parentId) || !safeName(entry.name) || !Number.isSafeInteger(entry.size) || entry.size < 0) throw new Error('invalid_input')
       if (!await authorize()) fail('forbidden', 403)
-    })())
-    let response
-    try { response = await fetcher(session, { method: 'PUT', signal, redirect: 'error', duplex: 'half',
-      headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(entry.size) }, body }) }
-    finally { stream.destroy() }
-    const uploaded = await json(response)
-    if (!idPattern.test(uploaded.id ?? '') || uploaded.name !== entry.name || Number(uploaded.size) !== entry.size ||
-        typeof uploaded.md5Checksum !== 'string' || uploaded.md5Checksum.toLowerCase() !== digest.digest('hex')) throw new Error('backup_verification_failed')
-    if (!await authorize()) fail('forbidden', 403)
-    return { id: uploaded.id, size: entry.size, sha256: sha256.digest('hex') }
+      const credential = await token(source, signal), url = new URL('https://www.googleapis.com/upload/drive/v3/files')
+      url.searchParams.set('uploadType', 'resumable'); url.searchParams.set('fields', 'id,name,size,md5Checksum')
+      const init = await fetcher(url, { method: 'POST', signal, redirect: 'error', headers: { Authorization: 'Bearer ' + credential,
+        'Content-Type': 'application/json; charset=utf-8', 'X-Upload-Content-Type': 'application/octet-stream', 'X-Upload-Content-Length': String(entry.size) },
+        body: JSON.stringify({ name: entry.name, parents: [parentId] }) })
+      if (!init.ok) { await init.body?.cancel().catch(() => {}); throw new Error('upload_unavailable') }
+      const location = init.headers.get('location')
+      await init.body?.cancel().catch(() => {})
+      let session
+      try { session = new URL(location ?? '') } catch { throw new Error('invalid_upload_url') }
+      if (session.origin !== 'https://www.googleapis.com' || !session.pathname.startsWith('/upload/drive/v3/files') || session.username || session.password || session.hash) throw new Error('invalid_upload_url')
+      const digest = createHash('md5'), sha256 = createHash('sha256'); let bytes = 0, checked = 0
+      const body = Readable.from((async function* () {
+        for await (const chunk of stream) {
+          signal.throwIfAborted(); bytes += chunk.length; digest.update(chunk); sha256.update(chunk)
+          if (bytes > entry.size) throw new Error('source_changed')
+          if (bytes - checked >= 1024 * 1024) { if (!await authorize()) fail('forbidden', 403); checked = bytes }
+          yield chunk
+        }
+        if (bytes !== entry.size) throw new Error('source_changed')
+        if (!await authorize()) fail('forbidden', 403)
+      })())
+      const response = await fetcher(session, { method: 'PUT', signal, redirect: 'error', duplex: 'half',
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(entry.size) }, body })
+      const uploaded = await json(response)
+      if (!idPattern.test(uploaded.id ?? '') || uploaded.name !== entry.name || Number(uploaded.size) !== entry.size ||
+          typeof uploaded.md5Checksum !== 'string' || uploaded.md5Checksum.toLowerCase() !== digest.digest('hex')) throw new Error('backup_verification_failed')
+      if (!await authorize()) fail('forbidden', 403)
+      return { id: uploaded.id, size: entry.size, sha256: sha256.digest('hex') }
+    } finally { stream?.destroy?.() }
   }
   return { token, api, listing, quota, accountAvatar, openFile, checkThumbnail, openThumbnail, openPreview, currentSource, createFolder, uploadFile, callback }
 }

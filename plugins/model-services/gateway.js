@@ -7,7 +7,7 @@ import { createManagedOAuthRelay } from './managed-oauth-relay.js'
 import { fishAudioModels } from './speech-providers.js'
 import { configuredFor, discoverProviderModels, officialSource, pixaiImageType, pixaiVersion } from './provider-discovery.js'
 import { pixaiReferenceVideoModels } from './pixai.js'
-import { createFishMcpAuth, trustedFishAutomaticOrigin } from './fish-mcp-auth.js'
+import { createFishMcpAuth } from './fish-mcp-auth.js'
 import { providerBrand } from './provider-brand.js'
 import { readProviderBalance } from './provider-balance.js'
 import { addPixaiCatalogItems, startPixaiCatalogSync, startPixaiLoraCountSync } from './pixai-sync.js'
@@ -663,10 +663,9 @@ export function registerModelGateway(ctx, { fetcher = fetch, isActiveUser, dataD
       reservedTokens: root?.keys.reduce((sum, key) => sum + key.reservedTokens, 0) ?? 0 },
     }
   }
-  route('gateway/overview', { permission }, withErrors((_request, { principal, trustedOrigin, trustedTransport }) => {
+  route('gateway/overview', { permission }, withErrors((_request, { principal }) => {
     const canManage = manager(principal)
-    const fishMcpAutomaticAvailable = trustedFishAutomaticOrigin(trustedOrigin, trustedTransport)
-    if (!available || canManage) return { ...overview(available ? read() : null, canManage), fishMcpAutomaticAvailable }
+    if (!available || canManage) return overview(available ? read() : null, canManage)
     const root = read()
     const account = principal?.kind === 'user' && principal.credential?.kind === 'session'
       ? effectiveAccount(root, principal.id) : null
@@ -675,7 +674,7 @@ export function registerModelGateway(ctx, { fetcher = fetch, isActiveUser, dataD
         promptTokens: 0, completionTokens: 0, totalTokens: ledger(account).usedTokens,
         requests: root.records.filter(row => row.ownerId === principal.id).length,
       } } : null
-    return { ...overview(own, false), account: account ? accountView(root, account) : null, fishMcpAutomaticAvailable }
+    return { ...overview(own, false), account: account ? accountView(root, account) : null }
   }))
   if (!available) return
 
@@ -687,24 +686,15 @@ export function registerModelGateway(ctx, { fetcher = fetch, isActiveUser, dataD
   registerModelGroupManagement({ route, read, update, withErrors, mutation, checkManager, fail,
     credentials: { group: id => ctx.credentials.group(id) }, maxRequestBytes })
   const fishMcpAuth = createFishMcpAuth({ read, update, fetcher, fail })
-  const startFishAuthorization = manualOnly => mutation(async (_request, context) => {
+  route('gateway/fish-mcp/authorize/start', { permission, method: 'POST', body: 'json' }, mutation(async (request, context) => {
     validateFields(context.input, ['mode', 'sourceId'])
-    if (manualOnly && context.input.mode !== 'manual') fail(400, 'invalid_input')
-    // Only the host may derive this from its verified listener. Request headers
-    // (including Origin and forwarded headers) cannot establish HTTPS transport.
-    return fishMcpAuth.start({ origin: context.trustedOrigin, trustedTransport: context.trustedTransport,
-      mode: context.input.mode, principalId: context.principal.id,
+    return fishMcpAuth.start({ origin: request.headers.origin, mode: context.input.mode, principalId: context.principal.id,
       reauthorize: context.reauthorize, signal: context.signal, sourceId: context.input.sourceId })
-  })
-  route('gateway/fish-mcp/authorize/start', { permission, method: 'POST', body: 'json', requireHttps: true, allowLoopbackHttp: true }, startFishAuthorization(false))
-  route('gateway/fish-mcp/authorize/manual', { permission, method: 'POST', body: 'json' }, startFishAuthorization(true))
-  const finishFishAuthorization = manualOnly => mutation(async (_request, context) => {
+  }))
+  route('gateway/fish-mcp/authorize/finish', { permission, method: 'POST', body: 'json' }, mutation(async (_request, context) => {
     validateFields(context.input, ['flowId', 'callbackUrl'])
-    if (!manualOnly && !trustedFishAutomaticOrigin(context.trustedOrigin, context.trustedTransport)) fail(400, 'invalid_origin')
-    return fishMcpAuth.finish({ ...context.input, manualOnly, principalId: context.principal.id, reauthorize: context.reauthorize, signal: context.signal })
-  })
-  route('gateway/fish-mcp/authorize/finish', { permission, method: 'POST', body: 'json', requireHttps: true, allowLoopbackHttp: true }, finishFishAuthorization(false))
-  route('gateway/fish-mcp/authorize/finish-manual', { permission, method: 'POST', body: 'json' }, finishFishAuthorization(true))
+    return fishMcpAuth.finish({ ...context.input, principalId: context.principal.id, reauthorize: context.reauthorize, signal: context.signal })
+  }))
   route('gateway/fish-mcp/:id/disconnect', { permission, method: 'POST', body: 'json' }, mutation((_request, context) => {
     validateFields(context.input, [])
     return update(root => {
@@ -716,12 +706,9 @@ export function registerModelGateway(ctx, { fetcher = fetch, isActiveUser, dataD
       return { ok: true }
     })
   }))
-  route('gateway/fish-mcp/callback', { public: true, requireHttps: true, allowLoopbackHttp: true }, async (request, context) => {
+  route('gateway/fish-mcp/callback', { public: true }, async request => {
     try {
-      if (!trustedFishAutomaticOrigin(context.trustedOrigin, context.trustedTransport)) {
-        return send(400, { error: 'invalid_callback' })
-      }
-      fishMcpAuth.receive(request.url, context.trustedOrigin, context.trustedTransport)
+      fishMcpAuth.receive(request.url)
       const html = '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><script>history.replaceState(null,"",location.pathname)</script><p>已返回 CordisS，请回到原页面。</p>'
       return send(200, Buffer.from(html), { 'content-type': 'text/html; charset=utf-8' })
     } catch { return send(400, { error: 'invalid_callback' }) }

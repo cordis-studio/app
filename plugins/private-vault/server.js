@@ -66,6 +66,13 @@ function readBytes(data) {
   return bytes
 }
 
+function readRemovals(value) {
+  if (!Array.isArray(value) || value.length > MAX_REMOVE_IDS) throw invalid()
+  const remove = value.map(id => readId(id))
+  if (new Set(remove).size !== remove.length) throw invalid()
+  return remove
+}
+
 function readOperation(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
   switch (body.op) {
@@ -83,13 +90,17 @@ function readOperation(body) {
         id: readId(body.id),
         data: readBytes(body.data),
       }
+    case 'stage-remove': {
+      checkFields(body, ['op', 'transaction', 'remove'])
+      const remove = readRemovals(body.remove)
+      if (!remove.length) throw invalid()
+      return { op: 'stage-remove', transaction: readToken(body.transaction), remove }
+    }
     case 'commit': {
       checkFields(body, ['op', 'transaction', 'id', 'expected', 'data', 'remove'])
       const id = readId(body.id, true)
-      const removeIds = Object.hasOwn(body, 'remove') ? body.remove : []
-      if (!Array.isArray(removeIds) || removeIds.length > MAX_REMOVE_IDS) throw invalid()
-      const remove = removeIds.map(object => readId(object))
-      if (new Set(remove).size !== remove.length || remove.includes(id)) throw invalid()
+      const remove = Object.hasOwn(body, 'remove') ? readRemovals(body.remove) : []
+      if (remove.includes(id)) throw invalid()
       return {
         op: 'commit',
         transaction: readToken(body.transaction),
@@ -138,6 +149,10 @@ async function executeVaultOperation(storage, principal, body, signal) {
     case 'stage':
       await store.stage(options)
       return {}
+    case 'stage-remove':
+      if (typeof store.stageRemove !== 'function') throw new VaultStoreError('unavailable')
+      await store.stageRemove(options)
+      return {}
     case 'commit':
       return { version: outputToken(await store.commit(options), storageVersion) }
     case 'abort':
@@ -157,12 +172,12 @@ const actionDescriptor = {
     additionalProperties: false,
     required: ['op'],
     properties: {
-      op: { type: 'string', enum: ['get', 'begin', 'stage', 'commit', 'abort'] },
+      op: { type: 'string', enum: ['get', 'begin', 'stage', 'stage-remove', 'commit', 'abort'] },
       transaction: { type: 'string' },
       id: { type: 'string' },
       expected: { type: ['string', 'null'] },
       data: { type: 'string' },
-      remove: { type: 'array', items: { type: 'string' } },
+      remove: { type: 'array', maxItems: MAX_REMOVE_IDS, items: { type: 'string' } },
     },
   },
   outputSchema: {

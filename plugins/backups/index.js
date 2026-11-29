@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { Readable, addAbortSignal } from 'node:stream'
-import { createArchive, maxCompressedBytes, planArchive, readArchiveContents, readArchiveTree, validRestoreName, verifyArchiveSource } from './archive.js'
+import { addAbortSignal } from 'node:stream'
+import { createArchive, planArchive, readArchiveContents, readArchiveTree, validRestoreName, verifyArchiveSource } from './archive.js'
 
 const folderName = '.cordiss-backups'
 const backupName = /^cordiss-backup-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}\.tar\.gz$/
@@ -69,7 +69,7 @@ const restore = {
   },
 }
 
-export function createBackupsPlugin({ respond }) {
+export function createBackupsPlugin({ origin, respond }) {
   if (typeof respond !== 'function') throw new TypeError('Backups require a host response factory')
   return {
     name: 'backups',
@@ -87,7 +87,7 @@ export function createBackupsPlugin({ respond }) {
           mkdir: name => service.mkdir(principal, namespace, { name }),
           read: id => service.read(principal, namespace, id),
           write: input => service.write(principal, namespace, input),
-          writeTree: input => service.writeTree(principal, namespace, input),
+          writeTreeStream: input => service.writeTreeStream(principal, namespace, input),
           remove: id => service.remove(principal, namespace, id),
         }
       }
@@ -150,14 +150,13 @@ export function createBackupsPlugin({ respond }) {
       ctx.platformRoutes.register('archives/:id/contents', { permission: routePermission }, route(
         async (request, { params, reauthorize }, access) => {
           const saved = await artifact(access, params.id)
-          if (saved.size > maxCompressedBytes) fail('backup_too_large')
           if (await reauthorize() !== true) fail('forbidden')
           const signal = AbortSignal.any([lifetime.signal, request.signal])
           signal.throwIfAborted()
           if (processing) fail('unavailable')
           processing = true
           try {
-            const entries = await readArchiveContents(await readArtifact(access, saved), signal)
+            const entries = await readArchiveContents(await readArtifact(access, saved), signal, reauthorize)
             if (await reauthorize() !== true) fail('forbidden')
             signal.throwIfAborted()
             return { entries }
@@ -180,9 +179,8 @@ export function createBackupsPlugin({ respond }) {
       }))
 
       ctx.platformRoutes.register('archives/:id', { permission: routePermission, method: 'DELETE' }, route(
-        async (request, { params, reauthorize, trustedOrigin }, access) => {
-          if (!trustedOrigin || request.headersDistinct?.origin?.length !== 1 ||
-              request.headers.origin !== trustedOrigin || await reauthorize() !== true) fail('forbidden')
+        async (request, { params, reauthorize }, access) => {
+          if (!origin || request.headers.origin !== origin || await reauthorize() !== true) fail('forbidden')
           const saved = await artifact(access, params.id)
           await access.remove(saved.id)
           return respond(204)
@@ -217,20 +215,18 @@ export function createBackupsPlugin({ respond }) {
               await reportProgress({ phase: 'collecting' })
               const source = { list: access.list, parentId, excludedRoot: folderName, signal }
               const { entries, snapshots } = await planArchive(source)
-              const { chunks, bytes } = await createArchive({ entries, read: access.read, reportProgress, signal })
-              await verifyArchiveSource({ ...source, snapshots })
-              if (await reauthorize() !== true) fail('forbidden')
-              signal.throwIfAborted()
-              await reportProgress({ phase: 'saving' })
               const folder = await backupFolder(access, true)
-              const archive = await access.write({
-                parentId: folder.id,
-                name: fileName(),
-                size: bytes,
-                body: Readable.from(chunks),
-                signal,
-              })
-              return { archiveId: archive.id, size: archive.size, entries: entries.length }
+              const body = createArchive({ entries, read: access.read, reportProgress, signal, authorize: reauthorize,
+                async beforeFinish() {
+                  await verifyArchiveSource({ ...source, snapshots })
+                  if (await reauthorize() !== true) fail('forbidden')
+                  signal.throwIfAborted()
+                  await reportProgress({ phase: 'saving' })
+                } })
+              try {
+                const archive = await access.write({ parentId: folder.id, name: fileName(), body, signal })
+                return { archiveId: archive.id, size: archive.size, entries: entries.length }
+              } finally { body.destroy() }
             } finally {
               processing = false
             }
@@ -249,7 +245,7 @@ export function createBackupsPlugin({ respond }) {
         let saved
         try {
           saved = await artifact(access, archiveId)
-          if (saved.size > maxCompressedBytes || destinationId !== null && (await backupFolder(access))?.id === destinationId) fail('invalid_input')
+          if (destinationId !== null && (await backupFolder(access))?.id === destinationId) fail('invalid_input')
           const existing = await access.list(destinationId)
           if (existing.some(entry => entry.name === normalizedName)) fail('conflict')
         } catch (error) {
@@ -269,18 +265,24 @@ export function createBackupsPlugin({ respond }) {
             processing = true
             try {
               await reportProgress({ phase: 'checking' })
-              const items = await readArchiveTree(await readArtifact(access, saved), signal)
-              if (await reauthorize() !== true) fail('forbidden')
-              signal.throwIfAborted()
-              await reportProgress({ phase: 'restoring', completed: 0, total: items.length })
-              const folder = await access.writeTree({
-                parentId: destinationId, name: normalizedName, items, signal,
-                async onProgress(completed, total) {
-                  if (completed === total && await reauthorize() !== true) fail('forbidden')
-                  await reportProgress({ phase: 'restoring', completed, total })
-                },
-              })
-              return { folderId: folder.id, parentId: folder.parentId, name: folder.name, entries: items.length }
+              const input = await readArtifact(access, saved)
+              let count = 0
+              const items = (async function* () {
+                for await (const item of readArchiveTree(input, signal, reauthorize)) { count++; yield item }
+              })()
+              try {
+                if (await reauthorize() !== true) fail('forbidden')
+                signal.throwIfAborted()
+                await reportProgress({ phase: 'restoring', completed: 0 })
+                const folder = await access.writeTreeStream({
+                  parentId: destinationId, name: normalizedName, items, signal,
+                  async onProgress(completed, total) {
+                    if (total !== undefined && completed === total && await reauthorize() !== true) fail('forbidden')
+                    await reportProgress({ phase: 'restoring', completed, ...(total !== undefined && { total }) })
+                  },
+                })
+                return { folderId: folder.id, parentId: folder.parentId, name: folder.name, entries: count }
+              } finally { input.destroy() }
             } finally {
               processing = false
             }

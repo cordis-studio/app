@@ -21,9 +21,6 @@ const kindByExtension = Object.freeze({
   mov: ['video', 'video/quicktime'],
 })
 
-export const maximumMediaBytes = 256 * 1024 ** 2
-export const mediaTypes = Object.freeze(['image', 'audio', 'video'])
-
 export function mediaFormat(entry) {
   if (entry?.kind !== 'file' || typeof entry.name !== 'string') return undefined
   const suffix = /\.([a-z0-9]+)$/i.exec(entry.name)?.[1]?.toLowerCase()

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
-import { createDownloadTransport, maxDownloadBytes, normalizeDownloadOrigins, parseDownloadUrl } from './transport.js'
+import { createDownloadTransport, normalizeDownloadOrigins, parseDownloadUrl } from './transport.js'
 
 export { normalizeDownloadOrigins } from './transport.js'
 
@@ -44,25 +44,26 @@ async function* trackDownload(stream, size, signal, reportProgress, expectedSha2
   for await (const chunk of stream) {
     signal.throwIfAborted()
     bytes += chunk.length
-    if (bytes > size) throw new Error('Download length mismatch')
+    if (!Number.isSafeInteger(bytes) || (size !== undefined && bytes > size)) throw new Error('Download length mismatch')
     hash?.update(chunk)
     yield chunk
-    if (bytes - progress >= progressStep && bytes < size) {
+    if (bytes - progress >= progressStep && (size === undefined || bytes < size)) {
       progress = bytes
-      await reportProgress({ phase: 'downloading', completed: bytes, total: size })
+      await reportProgress({ phase: 'downloading', completed: bytes, ...(size !== undefined && { total: size }) })
     }
   }
-  if (bytes !== size) throw new Error('Download length mismatch')
+  if (size !== undefined && bytes !== size) throw new Error('Download length mismatch')
   signal.throwIfAborted()
+  const total = size ?? bytes
   if (hash) {
-    await reportProgress({ phase: 'verifying_checksum', completed: bytes, total: size })
+    await reportProgress({ phase: 'verifying_checksum', completed: bytes, total })
     if (hash.digest('hex') !== expectedSha256) {
-      await reportProgress({ phase: 'checksum_mismatch', completed: bytes, total: size })
+      await reportProgress({ phase: 'checksum_mismatch', completed: bytes, total })
       // Failing the stream before EOF prevents the staged upload from committing.
       throw new Error('Download checksum mismatch')
     }
   }
-  await reportProgress({ phase: 'saving', completed: bytes, total: size })
+  await reportProgress({ phase: 'saving', completed: bytes, total })
 }
 
 export function createDownloadsPlugin({ allowedOrigins, transport = createDownloadTransport() } = {}) {
@@ -77,11 +78,11 @@ export function createDownloadsPlugin({ allowedOrigins, transport = createDownlo
       ctx.effect(() => () => lifetime.abort(), 'download task lifetime')
 
       ctx.platformActions.register('settings', {
-        title: '下载设置', description: '查看下载来源配置及文件大小上限。',
+        title: '下载设置', description: '查看下载来源配置。',
         permission: 'storage:access', readOnly: true, exposeToAi: false,
         inputSchema: object({}),
-        outputSchema: object({ allowedOrigins: { type: 'array', items: { type: 'string' } }, maxBytes: { type: 'integer' } }),
-      }, () => ({ allowedOrigins: sources, maxBytes: maxDownloadBytes }))
+        outputSchema: object({ allowedOrigins: { type: 'array', items: { type: 'string' } } }),
+      }, () => ({ allowedOrigins: sources }))
 
       ctx.platformActions.register('start', {
         title: '下载到文件', description: '从公网 HTTP 或 HTTPS 来源下载文件并保存到调用者的普通文件空间。',
@@ -128,12 +129,12 @@ export function createDownloadsPlugin({ allowedOrigins, transport = createDownlo
                 const { stream, size } = source
                 const deadline = source.signal ?? signal
                 deadline.throwIfAborted()
-                await reportProgress({ phase: 'downloading', completed: 0, total: size })
-                const { id, name: savedName } = await ctx.platformStorage.write(principal, namespace, {
+                await reportProgress({ phase: 'downloading', completed: 0, ...(size !== undefined && { total: size }) })
+                const { id, name: savedName, size: savedSize } = await ctx.platformStorage.write(principal, namespace, {
                   body: Readable.from(trackDownload(stream, size, deadline, reportProgress, expectedSha256)),
-                  size, name, parentId, signal: deadline,
+                  ...(size !== undefined && { size }), name, parentId, signal: deadline,
                 })
-                return { fileId: id, name: savedName, size, ...(expectedSha256 && { sha256: expectedSha256 }) }
+                return { fileId: id, name: savedName, size: savedSize, ...(expectedSha256 && { sha256: expectedSha256 }) }
               } catch (error) {
                 signal.throwIfAborted()
                 if (error?.code === 'conflict' || error?.code === 'quota_exceeded') await reportProgress({ phase: error.code })

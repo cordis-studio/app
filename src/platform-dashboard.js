@@ -41,7 +41,7 @@ export function validateDashboardLayout(layout) {
   return layout
 }
 
-export function installDashboardRoutes(host, state, _origin, acquireLockedSession) {
+export function installDashboardRoutes(host, state, origin, acquireLockedSession) {
   const path = '/v1/system/dashboard/layout'
   const options = { public: true, authenticate: 'optional' }
   const userSession = principal => principal?.kind === 'user' && principal.credential?.kind === 'session'
@@ -53,8 +53,8 @@ export function installDashboardRoutes(host, state, _origin, acquireLockedSessio
     return { layout: state.read().layouts?.[current.id] ?? null }
   })
   const removePost = host.registerSystemRoute(path,
-    { ...options, method: 'POST', body: 'json', maxBodyBytes: 512 * 1024 }, async (request, { principal, input, trustedOrigin }) => {
-      if (!userSession(principal) || !trustedOrigin || request.headersDistinct?.origin?.length !== 1 || request.headers.origin !== trustedOrigin) {
+    { ...options, method: 'POST', body: 'json', maxBodyBytes: 512 * 1024 }, async (request, { principal, input }) => {
+      if (!userSession(principal) || request.headersDistinct.origin?.length !== 1 || request.headers.origin !== origin) {
         return httpResponse(403, { error: 'forbidden' })
       }
       if (!record(input) || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'layout')) {

@@ -27,8 +27,9 @@
 .webdav-form .webdav-field { display: grid; gap: 6px; min-width: 0; }
 .webdav-form .webdav-field-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .webdav-form .webdav-field-heading label { display: flex; align-items: center; gap: 8px; font-size: .875rem; font-weight: 600; }
-.webdav-form input { width: 100%; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground); font: inherit; }
-.webdav-form input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.webdav-form input, .webdav-form textarea { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground); font: inherit; }
+.webdav-form input:focus-visible, .webdav-form textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sftp-public-key { display: block; width: 100%; min-width: 0; max-width: 100%; padding: 10px 12px; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground); font: inherit; }
 .webdav-http-warning { margin: 0; color: var(--muted); font-size: .875rem; }
 .webdav-remove-name { font-weight: 650; overflow-wrap: anywhere; }
 @media (max-width: 45rem), (any-pointer: coarse) {

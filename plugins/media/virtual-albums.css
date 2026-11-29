@@ -1,0 +1,27 @@
+.media-directory-pages, .media-directory-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.media-page-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.media-page-sentinel { height: 1px; }
+.media-cache-status { color: var(--muted); font-size: .75rem; white-space: nowrap; }
+.storage-file-name[data-gallery-virtual] { position: relative; }
+.storage-file-name > svg.media-file-badge { position: absolute; z-index: 1; inset-inline-start: 12px; inset-block-start: 2px;
+  width: 12px; height: 12px; padding: 1px; border-radius: 50%; background: var(--surface); color: var(--accent); }
+.storage-file-grid .storage-file-name > svg.media-file-badge { inset-inline-start: calc(50% + var(--file-icon-size) / 2 - 9px);
+  inset-block-start: calc(50% - var(--file-icon-size) / 2 - 8px); }
+.storage-file-thumbnail-box.media-photo-thumbnail { position: relative; }
+.storage-image-preview-notice { padding: 4px 12px; color: var(--muted); font-size: .875rem; }
+.storage-file-thumbnail-box.media-photo-thumbnail .media-photo-loader { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.storage-file-grid[data-icon-size="small"] .storage-file-name > .storage-file-thumbnail-box { display: grid; }
+.media-virtual-editor { min-height: 0; overflow: auto; }
+.media-virtual-form { display: grid; gap: 16px; max-width: 760px; padding: 16px 0 24px; }
+.media-virtual-form > label { display: grid; gap: 6px; }
+.media-virtual-form input:not([type='checkbox']) { min-height: 36px; width: 100%; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; color: inherit; background: var(--surface); }
+.media-virtual-selected, .media-virtual-mapping { display: grid; gap: 4px; min-width: 0; }
+.media-virtual-selected span, .media-virtual-mapping span { overflow-wrap: anywhere; }
+.media-virtual-groups { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+.media-virtual-groups legend { font-weight: 650; }
+.media-virtual-groups p { margin: 0; color: var(--muted); }
+.media-virtual-groups label { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.media-virtual-groups input { width: 18px; height: 18px; }
+@media (max-width: 45rem), (pointer: coarse) {
+  .media-virtual-groups label { min-height: 44px; }
+}

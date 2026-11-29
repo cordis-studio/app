@@ -6,7 +6,7 @@ export const downloadsMessages = {
     'module.title': '下载', 'new': '新建下载', url: 'HTTP / HTTPS 地址', name: '文件名', destination: '保存到', search: '搜索下载任务',
     checksum: 'SHA-256 校验值（可选）', checksumHint: '可填写发布方提供的 64 位十六进制校验值。', checksumVerified: 'SHA-256 已验证',
     home: '主目录', submit: '开始下载', close: '关闭', cancel: '取消任务', download: '下载文件',
-    source: '允许的来源', maxSize: '单个文件上限 {size}', unavailable: '暂时无法读取下载信息。',
+    source: '允许的来源', unavailable: '暂时无法读取下载信息。',
     restricted: '当前账号没有查看下载任务的权限。', disabled: '管理员尚未配置下载来源。',
     empty: '还没有下载任务', emptyFiltered: '没有符合条件的任务', loading: '正在读取下载任务…',
     pendingLabel: '下载任务', jobs: '下载任务', refresh: '刷新', status: '任务状态',
@@ -16,7 +16,7 @@ export const downloadsMessages = {
     'phase.connecting': '正在连接', 'phase.downloading': '正在接收文件', 'phase.saving': '正在保存',
     'phase.verifying_checksum': '正在验证 SHA-256', 'phase.checksum_mismatch': 'SHA-256 校验不匹配，文件未保存。',
     'phase.conflict': '目标文件已存在。', 'phase.quota_exceeded': '存储空间不足。', 'phase.busy': '并发下载已达上限。',
-    'phase.source_unavailable': '来源不可达，或未直接返回符合大小限制的文件。',
+    'phase.source_unavailable': '来源不可达或未返回文件。',
     'error.forbidden': '此来源未经允许，或当前账号无权下载。',
     'error.invalid_input': '检查 HTTP / HTTPS 地址和文件名后重试。',
     'error.checksumFormat': '请输入 64 位十六进制 SHA-256 校验值。',
@@ -27,7 +27,7 @@ export const downloadsMessages = {
     'module.title': 'Downloads', 'new': 'New download', url: 'HTTP / HTTPS URL', name: 'File name', destination: 'Save to', search: 'Search downloads',
     checksum: 'SHA-256 checksum (optional)', checksumHint: 'Enter the 64-digit hexadecimal checksum provided by the publisher.', checksumVerified: 'SHA-256 verified',
     home: 'Home', submit: 'Start download', close: 'Close', cancel: 'Cancel task', download: 'Download file',
-    source: 'Allowed sources', maxSize: 'File limit {size}', unavailable: 'Download information is unavailable.',
+    source: 'Allowed sources', unavailable: 'Download information is unavailable.',
     restricted: 'This account cannot view download tasks.', disabled: 'An administrator has yet to configure a download source.',
     empty: 'No downloads yet', emptyFiltered: 'No matching tasks', loading: 'Loading downloads…',
     pendingLabel: 'Download task', jobs: 'Download tasks', refresh: 'Refresh', status: 'Task status',
@@ -38,7 +38,7 @@ export const downloadsMessages = {
     'phase.verifying_checksum': 'Verifying SHA-256', 'phase.checksum_mismatch': 'The SHA-256 checksum did not match. The file was not saved.',
     'phase.conflict': 'The destination file already exists.', 'phase.quota_exceeded': 'There is not enough storage quota.',
     'phase.busy': 'The simultaneous download limit was reached.',
-    'phase.source_unavailable': 'The source is unreachable or did not return a file within the size limit.',
+    'phase.source_unavailable': 'The source is unreachable or did not return a file.',
     'error.forbidden': 'This source or account is not authorized to download.',
     'error.invalid_input': 'Check the HTTP / HTTPS URL and file name, then try again.',
     'error.checksumFormat': 'Enter a 64-digit hexadecimal SHA-256 checksum.',
@@ -124,7 +124,6 @@ export function createDownloadsPage({ React, ui, icons = {}, useSession, request
       edit({ ...emptyDraft, url: incoming, name: suggestedName(incoming) })
       setDialogOpen(true)
     }, [canStart, settings.state.phase, origins])
-    const maxSize = formatBytes(settings.state.value?.maxBytes, locale)
     const search = query.trim().normalize('NFKC').toLocaleLowerCase(locale)
     const rows = (Array.isArray(jobs.state.value) ? jobs.state.value : []).filter(task =>
       task.type === 'downloads.fetch' && knownStatuses.has(task.status) &&
@@ -293,7 +292,6 @@ export function createDownloadsPage({ React, ui, icons = {}, useSession, request
             </fieldset>
             <dl className="download-sources">
               {origins.length > 0 && <div><dt>{t('source')}</dt><dd>{origins.join(' · ')}</dd></div>}
-              {maxSize && <div><dd>{t('maxSize', { size: maxSize })}</dd></div>}
             </dl>
             {error && <StatusMessage kind="error">{t(`error.${error}`)}</StatusMessage>}
           </form>

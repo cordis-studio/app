@@ -19,6 +19,9 @@ const defaults = {
   uploadConflict: '同名文件已存在。',
   uploadQuota: '存储空间不足。',
   uploadForbidden: '没有权限上传到此位置。',
+  uploadOutcomeUncertain: '上传结果尚未确认，请刷新目录核对后再操作。',
+  uploadPublishedCleanupUnconfirmed: '文件已保存，但临时文件清理状态未确认。',
+  uploadCleanupUnconfirmed: '上传未完成，临时文件清理状态未确认。',
 }
 
 const english = {
@@ -38,6 +41,9 @@ const english = {
   uploadConflict: 'A file with this name already exists.',
   uploadQuota: 'There is not enough storage space.',
   uploadForbidden: 'You do not have permission to upload to this location.',
+  uploadOutcomeUncertain: 'The upload result is unconfirmed. Refresh the folder and check before continuing.',
+  uploadPublishedCleanupUnconfirmed: 'The file was saved, but temporary file cleanup is unconfirmed.',
+  uploadCleanupUnconfirmed: 'The upload did not complete, and temporary file cleanup is unconfirmed.',
 }
 
 export function fileUploadLabels(locale) {
@@ -97,6 +103,9 @@ function sendFile(file, url, signal, onProgress) {
 }
 
 function failureKey(error) {
+  if (error?.code === 'outcome_uncertain') return 'uploadOutcomeUncertain'
+  if (error?.code === 'published_cleanup_unconfirmed') return 'uploadPublishedCleanupUnconfirmed'
+  if (error?.code === 'cleanup_unconfirmed') return 'uploadCleanupUnconfirmed'
   if (error?.code === 'conflict' || error?.code === 'already_exists' || error?.status === 409) return 'uploadConflict'
   if (error?.code === 'quota_exceeded' || error?.status === 507) return 'uploadQuota'
   if (error?.status === 401 || error?.status === 403) return 'uploadForbidden'

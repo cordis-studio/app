@@ -29,7 +29,10 @@ enum {
     access_denied = 4,
     name_conflict = 5,
     file_too_large = 6,
-    io_failure = 7
+    io_failure = 7,
+    insufficient_space = 8,
+    cleanup_unconfirmed = 9,
+    published_cleanup_unconfirmed = 10
 };
 
 enum {
@@ -40,6 +43,10 @@ enum {
 };
 
 #define staging_prefix ".cordiss-upload-"
+// The HTTP/JavaScript protocol carries exact byte lengths as safe integers.
+#define max_stream_file_bytes UINT64_C(9007199254740991)
+#define status_descriptor 4
+#define control_descriptor 5
 
 struct mount_boundary {
 #ifdef __APPLE__
@@ -221,7 +228,7 @@ static int entry_info(int parent, const char *name, const struct mount_boundary 
     return entry;
 }
 
-static int list_directory(int directory, const struct mount_boundary *root)
+static int list_directory(int directory, const struct mount_boundary *root, int streaming)
 {
     // fdopendir takes ownership, including on all iteration failures below.
     DIR *entries = fdopendir(directory);
@@ -270,7 +277,9 @@ static int list_directory(int directory, const struct mount_boundary *root)
         }
 
         int is_directory = S_ISDIR(details.st_mode);
-        int download = !is_directory && details.st_nlink == 1 && details.st_size <= max_file_bytes &&
+        uintmax_t limit = streaming && sizeof(off_t) >= 8 && sizeof(size_t) >= 8 ? max_stream_file_bytes : max_file_bytes;
+        int download = !is_directory && details.st_nlink == 1 && details.st_size >= 0 &&
+                       (uintmax_t)details.st_size <= limit &&
                        faccessat(directory, candidate->d_name, R_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0;
         int mutate = writable && can_remove_entry(&parent, &details);
 
@@ -397,6 +406,162 @@ static int valid_staging_name(const char *name)
            strspn(name + prefix, "0123456789abcdef") == 32;
 }
 
+static int stream_space_available(int directory, uint64_t expected)
+{
+#ifdef __APPLE__
+    struct statfs volume;
+    if (fstatfs(directory, &volume) != 0 || volume.f_bsize <= 0) return 0;
+    uint64_t blocks = (uint64_t)volume.f_bavail, block_size = (uint64_t)volume.f_bsize;
+#else
+    struct statvfs volume;
+    if (fstatvfs(directory, &volume) != 0 || volume.f_frsize == 0) return 0;
+    uint64_t blocks = (uint64_t)volume.f_bavail, block_size = (uint64_t)volume.f_frsize;
+#endif
+    uint64_t available = blocks > UINT64_MAX / block_size ? UINT64_MAX : blocks * block_size;
+    return expected <= available;
+}
+
+static int stream_copy(int source, int destination, uint64_t expected)
+{
+    char buffer[32 * 1024];
+    uint64_t total = 0;
+    while (!stopping) {
+        ssize_t amount = read(source, buffer, sizeof(buffer));
+        if (amount == 0) return total == expected ? 0 : invalid_path;
+        if (amount < 0) return filesystem_failure();
+        if ((uint64_t)amount > expected - total) return invalid_path;
+        total += (uint64_t)amount;
+        int result = write_all(destination, buffer, (size_t)amount);
+        if (result) return result;
+    }
+    return io_failure;
+}
+
+static int install_stream_signals(void)
+{
+    struct sigaction handler;
+    memset(&handler, 0, sizeof(handler));
+    handler.sa_handler = stop;
+    sigemptyset(&handler.sa_mask);
+    if (sigaction(SIGTERM, &handler, NULL) == -1) return 0;
+    handler.sa_handler = SIG_IGN;
+    return sigaction(SIGPIPE, &handler, NULL) == 0;
+}
+
+static int same_entry(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+static int unchanged_file(const struct stat *a, const struct stat *b)
+{
+#ifdef __APPLE__
+    const struct timespec *a_mtime = &a->st_mtimespec, *b_mtime = &b->st_mtimespec;
+    const struct timespec *a_ctime = &a->st_ctimespec, *b_ctime = &b->st_ctimespec;
+#else
+    const struct timespec *a_mtime = &a->st_mtim, *b_mtime = &b->st_mtim;
+    const struct timespec *a_ctime = &a->st_ctim, *b_ctime = &b->st_ctim;
+#endif
+    return same_entry(a, b) && S_ISREG(b->st_mode) && b->st_nlink == 1 &&
+           a->st_size == b->st_size && a_mtime->tv_sec == b_mtime->tv_sec &&
+           a_mtime->tv_nsec == b_mtime->tv_nsec && a_ctime->tv_sec == b_ctime->tv_sec &&
+           a_ctime->tv_nsec == b_ctime->tv_nsec;
+}
+
+static int stream_upload(int directory, char **parent_parts, int parent_count, const char *name,
+                         const char *staging, const char *length, const struct mount_boundary *root)
+{
+    char *end;
+    errno = 0;
+    uintmax_t parsed = strtoumax(length, &end, 10);
+    if (sizeof(off_t) < 8 || sizeof(size_t) < 8 || !valid_staging_name(staging) ||
+        !*length || *length == '-' || end == length || *end || errno || parsed > max_stream_file_bytes) return invalid_path;
+    uint64_t expected = (uint64_t)parsed;
+    if (!stream_space_available(directory, expected)) return insufficient_space;
+    if (!install_stream_signals()) return io_failure;
+    struct stat directory_info;
+    if (fstat(directory, &directory_info) != 0) return io_failure;
+    if (mkdirat(directory, staging, 0700) != 0) return filesystem_failure();
+    int parent = openat(directory, staging, directory_flags()), file = -1;
+    int result = io_failure, published = 0, parent_known = 0, file_known = 0, clean = 1;
+    struct stat parent_info, file_info, sealed, current;
+    if (parent != -1 && fstat(parent, &parent_info) == 0 && same_mount(parent, root) &&
+        parent_info.st_uid == geteuid() && (parent_info.st_mode & 0777) == 0700) parent_known = 1;
+    if (parent_known) {
+        file = openat(parent, "payload", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (file >= 0 && fstat(file, &file_info) == 0 && S_ISREG(file_info.st_mode) && file_info.st_nlink == 1) {
+            file_known = 1;
+            result = stream_copy(STDIN_FILENO, file, expected);
+            if (!result && fsync(file) != 0) result = filesystem_failure();
+            if (!result && (fstat(file, &sealed) != 0 || !same_entry(&file_info, &sealed) ||
+                            !S_ISREG(sealed.st_mode) || sealed.st_nlink != 1 ||
+                            sealed.st_size < 0 || (uintmax_t)sealed.st_size != expected)) result = io_failure;
+            if (!result && write_all(status_descriptor, "R\n", 2) != 0) result = io_failure;
+            if (!result) {
+                char command = 0;
+                ssize_t received = read(control_descriptor, &command, 1);
+                if (received != 1 || command != 'C' || stopping) result = io_failure;
+                else {
+                    int failure, verified = open_directory(parent_parts, parent_count, root, &failure);
+                    struct stat check, payload, current_file;
+                    if (verified == -1 || fstat(verified, &check) != 0 || !same_entry(&directory_info, &check) ||
+                        fstat(file, &current_file) != 0 || !unchanged_file(&sealed, &current_file) ||
+                        fstatat(parent, "payload", &payload, AT_SYMLINK_NOFOLLOW) != 0 ||
+                        !unchanged_file(&sealed, &payload)) result = access_denied;
+                    else if (rename_exclusive(parent, "payload", directory, name) != 0) result = filesystem_failure();
+                    else { published = 1; result = 0; }
+                    if (verified != -1) close(verified);
+                }
+            }
+        }
+    }
+    if (file != -1 && close(file) != 0 && !result) result = io_failure;
+    if (!parent_known) clean = 0;
+    if (parent_known && !published && file_known) {
+        if (fstatat(parent, "payload", &current, AT_SYMLINK_NOFOLLOW) != 0 || !same_entry(&file_info, &current) ||
+            unlinkat(parent, "payload", 0) != 0) clean = 0;
+    } else if (parent_known && !published && file != -1 && !file_known) clean = 0;
+    if (parent_known && (fstatat(directory, staging, &current, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !same_entry(&parent_info, &current) || unlinkat(directory, staging, AT_REMOVEDIR) != 0)) clean = 0;
+    if (parent != -1) close(parent);
+    if (!clean || (published && result)) return published ? published_cleanup_unconfirmed : cleanup_unconfirmed;
+    if (published) {
+        if (write_all(status_descriptor, "D\n", 2) != 0) return io_failure;
+        return 0;
+    }
+    return result;
+}
+
+static int stream_download(int directory, const char *name, const struct mount_boundary *root)
+{
+    if (sizeof(off_t) < 8 || sizeof(size_t) < 8 || !install_stream_signals()) return io_failure;
+    struct stat original, current, after;
+    int result, metadata = entry_info(directory, name, root, &original, &result);
+    if (metadata == -1) return result;
+    if (!S_ISREG(original.st_mode) || original.st_nlink != 1 || original.st_size < 0) { close(metadata); return access_denied; }
+    if ((uintmax_t)original.st_size > max_stream_file_bytes) { close(metadata); return file_too_large; }
+#ifdef __APPLE__
+    int file = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+#else
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", metadata);
+    int file = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+#endif
+    if (file == -1) result = filesystem_failure();
+    else if (fstat(file, &current) != 0 || !S_ISREG(current.st_mode) || current.st_nlink != 1 ||
+             !same_entry(&current, &original) || !same_mount(file, root)) result = access_denied;
+    else {
+        char status[64];
+        int count = snprintf(status, sizeof(status), "S%" PRIuMAX "\n", (uintmax_t)current.st_size);
+        result = count > 0 && (size_t)count < sizeof(status) ? write_all(status_descriptor, status, (size_t)count) : io_failure;
+        if (!result) result = stream_copy(file, STDOUT_FILENO, (uint64_t)current.st_size);
+        if (!result && (fstat(file, &after) != 0 || !unchanged_file(&current, &after))) result = io_failure;
+    }
+    if (file != -1) close(file);
+    close(metadata);
+    return result;
+}
+
 static int upload_entry(int directory, const char *name, const char *staging, const char *length,
                         const struct mount_boundary *root)
 {
@@ -487,6 +652,8 @@ int main(int argc, char **argv)
     struct mount_boundary root;
     if (argc < 2)
         return invalid_path;
+    if (argc == 2 && strcmp(argv[1], "stream-capabilities") == 0)
+        return printf("%d\n", sizeof(off_t) >= 8 && sizeof(size_t) >= 8) < 0 ? io_failure : 0;
     if (!read_mount(root_descriptor, &root))
         return io_failure;
 
@@ -494,16 +661,17 @@ int main(int argc, char **argv)
     char **arguments = argv + 2;
     int count = argc - 2;
     int result;
-    if (strcmp(operation, "list") == 0) {
+    if (strcmp(operation, "list") == 0 || strcmp(operation, "list-stream") == 0) {
         int directory = open_directory(arguments, count, &root, &result);
-        return directory == -1 ? result : list_directory(directory, &root);
+        return directory == -1 ? result : list_directory(directory, &root, strcmp(operation, "list-stream") == 0);
     }
     if (strcmp(operation, "move") == 0)
         return move_entry(arguments, count, &root);
 
     const char *staging = NULL;
     const char *length = NULL;
-    if (strcmp(operation, "upload") == 0 && count >= 2) {
+    int streaming = strcmp(operation, "upload-stream") == 0;
+    if ((strcmp(operation, "upload") == 0 || streaming) && count >= 2) {
         staging = arguments[0];
         length = arguments[1];
         arguments += 2;
@@ -518,6 +686,8 @@ int main(int argc, char **argv)
 
     if (strcmp(operation, "download") == 0) {
         result = download_entry(directory, name, &root);
+    } else if (strcmp(operation, "download-stream") == 0) {
+        result = stream_download(directory, name, &root);
     } else if (!can_add_entries(directory)) {
         result = access_denied;
     } else if (strcmp(operation, "mkdir") == 0) {
@@ -527,6 +697,8 @@ int main(int argc, char **argv)
         result = require_mutable_source(directory, name, &root, &details);
         if (!result && unlinkat(directory, name, S_ISDIR(details.st_mode) ? AT_REMOVEDIR : 0) == -1)
             result = filesystem_failure();
+    } else if (staging && streaming) {
+        result = stream_upload(directory, arguments, count - 1, name, staging, length, &root);
     } else if (staging) {
         result = upload_entry(directory, name, staging, length, &root);
     } else {

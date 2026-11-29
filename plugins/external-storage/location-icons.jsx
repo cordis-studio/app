@@ -1,5 +1,5 @@
 import React from 'react'
-import { Cloud } from 'lucide-react'
+import { Cloud, HardDrive } from 'lucide-react'
 
 // Google Drive glyph: Simple Icons, CC0-1.0, pinned source:
 // https://github.com/simple-icons/simple-icons/blob/c01109118e134e061c9bdf2e1a7f814117f1f032/icons/googledrive.svg
@@ -23,6 +23,7 @@ export function OneDriveLocationIcon({ size = 24, ...props }) {
 // Do not infer provider identity from labels or URLs. Unknown providers remain generic.
 export function locationIcon(type) {
   if (type === 'google-drive') return GoogleDriveLocationIcon
+  if (type === 'sftp') return HardDrive
   if (type === 'onedrive' || type === 'one-drive') return OneDriveLocationIcon
   return Cloud
 }

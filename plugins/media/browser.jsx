@@ -1,47 +1,122 @@
-import { maximumMediaBytes, mediaFormat, mediaTypes } from './formats.js'
-import { decodePlayback, playbackMatches, playbackSnapshot, resumeTime, savePlayback, subscribePlayback } from './playback-state.js'
+import { mediaFormat } from './formats.js'
+import { decodePlayback, playbackSnapshot, resumeTime, savePlayback } from './playback-state.js'
+import { createPhotoGallery } from './photo-gallery.jsx'
+import { createPhotoCacheActionBridge, createUseOptimisticPhotoCache } from './use-optimistic-photo-cache.js'
+import { createVirtualAlbumViews } from './virtual-albums.jsx'
 import './media.css'
 
 export const mediaMessages = {
   'zh-CN': {
-    'module.media': '媒体库',
-    'media.all': '全部',
-    'media.image': '图片',
-    'media.audio': '音频',
-    'media.video': '视频',
-    'media.filter': '媒体类型',
-    'media.search': '搜索媒体文件',
-    'media.refresh': '刷新媒体库',
-    'media.loading': '正在读取媒体',
-    'media.unavailable': '暂时无法读取媒体库。',
-    'media.empty': '没有找到匹配的媒体。',
-    'media.large': '文件超过 256 MiB，下载后查看。',
+    'module.media': '图库',
+    'media.sharedGallery': '共享图库',
+    'media.refresh': '刷新图库',
+    'media.empty': '没有照片。',
     'media.previewFailed': '浏览器无法播放或预览此文件，可以下载后查看。',
     'media.download': '下载',
     'media.close': '关闭',
-    'media.truncated': '本次扫描或结果已达上限。可缩小搜索范围。',
-    'media.continue': '继续播放',
-    'media.continueItem': '继续播放 {name}',
+    'media.previousPage': '上一页',
+    'media.nextPage': '下一页',
+    'media.photoLoading': '正在读取…',
+    'media.locationUnavailable': '暂时无法读取此位置。',
+    'media.photoEmptyPage': '本页没有照片，可继续下一页。',
+    'media.noPhotoSources': '没有可用的相册来源，正在显示个人文件。',
+    'media.previewUnsupported': '此格式暂不支持预览。',
+    'media.thumbnailOnly': '仅缩略图',
+    'media.cacheUpdateFailed': '更新失败，显示的照片可能已过期。',
+    'media.cacheUpdateShort': '更新失败',
+    'media.directories': '目录',
+    'media.galleryRoot': '图库',
+    'media.modified': '修改时间',
+    'media.ordinaryDirectory': '普通目录',
+    'media.virtualDirectory': '虚拟目录',
+    'media.openOrdinaryDirectory': '打开普通目录 {name}',
+    'media.openVirtualDirectory': '打开虚拟目录 {name}',
+    'media.directoryUp': '返回上级',
+    'media.moreDirectories': '更多目录',
+    'media.moreLoadFailed': '暂时无法加载更多照片。',
+    'media.retry': '重试',
+    'media.directoriesUnavailable': '暂时无法读取目录。',
+    'media.addVirtualDirectory': '新建虚拟目录',
+    'media.editVirtualDirectory': '管理虚拟目录',
+    'media.backToGallery': '返回图库',
+    'media.virtualName': '名称',
+    'media.virtualLocation': '存储位置',
+    'media.selectLocation': '选择存储位置',
+    'media.editLocationHint': '如需使用其他存储位置，请新建虚拟目录。',
+    'media.selectedFolder': '所选真实文件夹',
+    'media.chooseFolder': '选择文件夹',
+    'media.openFolder': '打开',
+    'media.noChildFolders': '没有子文件夹。',
+    'media.noSftpLocations': '没有可管理的 SFTP 存储位置。',
+    'media.folderReadFailed': '暂时无法读取文件夹。',
+    'media.accessGroups': '允许查看的用户组',
+    'media.accessGroupsHint': '默认仅管理员可访问；选择用户组后，组成员可查看此目录，不会获得其他目录的访问权。',
+    'media.noGroups': '暂无可选用户组。',
+    'media.unavailableGroup': '不可用的用户组',
+    'media.disabledGroup': '已停用',
+    'media.physicalLocation': 'SFTP 位置内目录',
+    'media.openInFiles': '在文件管理中打开',
+    'media.virtualLoading': '正在读取…',
+    'media.virtualUnavailable': '暂时无法读取虚拟目录或用户组。',
+    'media.virtualSaveFailed': '保存失败，请检查目录和用户组权限。',
+    'media.virtualAccessDenied': '无法管理此虚拟目录。',
+    'media.noSharedDirectories': '暂无可访问的虚拟目录。',
   },
   en: {
-    'module.media': 'Media library',
-    'media.all': 'All',
-    'media.image': 'Images',
-    'media.audio': 'Audio',
-    'media.video': 'Video',
-    'media.filter': 'Media type',
-    'media.search': 'Search media files',
-    'media.refresh': 'Refresh media library',
-    'media.loading': 'Loading media',
-    'media.unavailable': 'The media library is temporarily unavailable.',
-    'media.empty': 'No matching media files.',
-    'media.large': 'This file is larger than 256 MiB. Download it to view it.',
+    'module.media': 'Gallery',
+    'media.sharedGallery': 'Shared gallery',
+    'media.refresh': 'Refresh gallery',
+    'media.empty': 'No photos found.',
     'media.previewFailed': 'Your browser could not play or preview this file. You can download it instead.',
     'media.download': 'Download',
     'media.close': 'Close',
-    'media.truncated': 'The scan or result limit was reached. Narrow your search to see more relevant results.',
-    'media.continue': 'Continue playing',
-    'media.continueItem': 'Continue playing {name}',
+    'media.previousPage': 'Previous page',
+    'media.nextPage': 'Next page',
+    'media.photoLoading': 'Loading…',
+    'media.locationUnavailable': 'This location is temporarily unavailable.',
+    'media.photoEmptyPage': 'No photos on this page. Continue to the next page.',
+    'media.noPhotoSources': 'No photo sources are available. Showing personal files.',
+    'media.previewUnsupported': 'Preview is not supported for this format yet.',
+    'media.thumbnailOnly': 'Thumbnail only',
+    'media.cacheUpdateFailed': 'Update failed; displayed photos may be out of date.',
+    'media.cacheUpdateShort': 'Update failed',
+    'media.directories': 'Folders',
+    'media.galleryRoot': 'Gallery',
+    'media.modified': 'Modified',
+    'media.ordinaryDirectory': 'Folder',
+    'media.virtualDirectory': 'Virtual folder',
+    'media.openOrdinaryDirectory': 'Open folder {name}',
+    'media.openVirtualDirectory': 'Open virtual folder {name}',
+    'media.directoryUp': 'Back to parent',
+    'media.moreDirectories': 'More folders',
+    'media.moreLoadFailed': 'Could not load more photos.',
+    'media.retry': 'Retry',
+    'media.directoriesUnavailable': 'Could not load folders.',
+    'media.addVirtualDirectory': 'Create virtual folder',
+    'media.editVirtualDirectory': 'Manage virtual folder',
+    'media.backToGallery': 'Back to gallery',
+    'media.virtualName': 'Name',
+    'media.virtualLocation': 'Storage location',
+    'media.selectLocation': 'Select a storage location',
+    'media.editLocationHint': 'Create a new virtual folder to use a different storage location.',
+    'media.selectedFolder': 'Selected actual folder',
+    'media.chooseFolder': 'Choose a folder',
+    'media.openFolder': 'Open',
+    'media.noChildFolders': 'No subfolders.',
+    'media.noSftpLocations': 'No manageable SFTP locations are available.',
+    'media.folderReadFailed': 'Could not read the folder.',
+    'media.accessGroups': 'Groups allowed to view',
+    'media.accessGroupsHint': 'Only administrators can access this folder by default. Selected groups can view this folder without gaining access to other folders.',
+    'media.noGroups': 'No groups are available.',
+    'media.unavailableGroup': 'Unavailable group',
+    'media.disabledGroup': 'Disabled',
+    'media.physicalLocation': 'Folder within the SFTP location',
+    'media.openInFiles': 'Open in Files',
+    'media.virtualLoading': 'Loading…',
+    'media.virtualUnavailable': 'Could not read the virtual folder or groups.',
+    'media.virtualSaveFailed': 'Could not save. Check the folder and group permissions.',
+    'media.virtualAccessDenied': 'You cannot manage this virtual folder.',
+    'media.noSharedDirectories': 'No virtual folders are available to you.',
   },
 }
 
@@ -110,167 +185,157 @@ export function createMediaPreview(React, useSession) {
     const principal = useSession?.().principal
     const owner = principal?.kind === 'user' ? principal.id : ownerId
     const format = imageSrc ? { kind: 'image' } : mediaFormat(file)
-    if (!format || (typeof file.size === 'number' && file.size > maximumMediaBytes)) return null
-    const props = { src: imageSrc ?? mediaUrl(file.id), onError }
+    if (!format) return null
+    const props = { src: imageSrc ?? (format.kind === 'image' ? '/v1/plugins/host-files/preview?id=' + encodeURIComponent(file.id) : mediaUrl(file.id)),
+      referrerPolicy: 'no-referrer', onError }
     if (format.kind === 'image') return <img {...imageProps} className="media-image-preview" {...props} alt={file.name} />
     return <Player key={JSON.stringify([owner, file.id, file.updatedAt, file.size])} {...{ file, format, owner, onError }} />
   }
 }
 
-function sizeText(size, locale) {
-  const units = ['B', 'KiB', 'MiB', 'GiB']
-  const power = size >= 1 ? Math.min(units.length - 1, Math.floor(Math.log2(size) / 10)) : 0
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(size / (1024 ** power)) + ' ' + units[power]
-}
-
-export function createMediaPage({ React, ui, icons = {}, useSession, requestPlugin, useTranslation, useRevalidatedResource }) {
-  const { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } = React
-  const { Button, Dialog, DialogPanel, StatusMessage } = ui
-  const PageToolbar = ui.PageToolbar ?? (({ children, className }) => <div className={className}>{children}</div>)
-  const { Download, Film, Image, Music2, Search } = icons
-  const kindIcons = { image: Image, audio: Music2, video: Film }
+export function createMediaPage({ React, ui, icons = {}, useSession, requestPlugin, invokeAction, session, locationHref, sharedOnly = false,
+  FilePage, useFileToolbar, useWorkspace,
+  useTranslation, useRevalidatedResource, photoCacheBridge }) {
+  const { useCallback, useEffect, useLayoutEffect, useRef, useState } = React
+  const { Button, StatusMessage, PageProgress } = ui
+  const useNavigation = ui.useWorkspaceNavigation ?? (() => null)
   const MediaPreview = createMediaPreview(React)
-
-  function playbackClock(value, locale) {
-    const seconds = Math.floor(value)
-    const format = (number, minimumIntegerDigits) => new Intl.NumberFormat(locale, {
-      minimumIntegerDigits, useGrouping: false,
-    }).format(number)
-    return format(Math.floor(seconds / 60), 1) + ':' + format(seconds % 60, 2)
-  }
-
-  function ContinueCard({ file, bookmark, t, locale, open }) {
-    const Icon = kindIcons[file.mediaType]
-    const elapsed = playbackClock(bookmark.seconds, locale)
-    const total = playbackClock(bookmark.duration, locale)
-    return <button type="button" className="media-continue-card" onClick={open}
-      aria-label={t('media.continueItem', { name: file.name }) + ' · ' + elapsed + ' / ' + total}>
-      {Icon && <Icon aria-hidden="true" size={18} />}
-      <span className="media-continue-info">
-        <strong title={file.name}>{file.name}</strong>
-        <small>{elapsed} / {total}</small>
-      </span>
-      <span className="media-continue-track" aria-hidden="true">
-        <span style={{ inlineSize: `${bookmark.seconds / bookmark.duration * 100}%` }} />
-      </span>
-    </button>
-  }
-
-  function MediaCard({ file, t, locale, open }) {
-    const [coverFailed, setCoverFailed] = useState(false)
-    const Icon = kindIcons[file.mediaType]
-    return <button type="button" className="media-card" onClick={open}>
-      <span className="media-card-cover" data-media-kind={file.mediaType}>
-        {file.mediaType === 'image' && file.playable && file.size <= 5 * 1024 ** 2 && !coverFailed
-          ? <img src={mediaUrl(file.id)} alt="" loading="lazy" decoding="async" onError={() => setCoverFailed(true)} />
-          : Icon ? <Icon aria-hidden="true" size={26} /> : <span>{t('media.' + file.mediaType)}</span>}
-      </span>
-      <span className="media-card-name" title={file.name}>{file.name}</span>
-      <span className="media-card-meta">
-        <span className="media-card-location" title={file.path.join(' / ')}>{file.path.join(' / ') || t('media.' + file.mediaType)}</span>
-        <span>{sizeText(file.size, locale)}</span>
-      </span>
-    </button>
-  }
-
-  function PreviewDialog({ file, principal, locale, t, close }) {
-    const [error, setError] = useState(false)
-    const Icon = kindIcons[file.mediaType]
-    const downloadUrl = '/v1/plugins/storage/user/' + encodeURIComponent(principal.id) + '/entries/' + encodeURIComponent(file.id) + '/content'
-    return <Dialog open onOpenChange={open => { if (!open) close() }}>
-      <DialogPanel title={file.name} icon={Icon ? <Icon aria-hidden="true" /> : undefined} side="right" mobile="fullscreen"
-        closeLabel={t('media.close')} description={sizeText(file.size, locale)}
-        footer={<Button asChild variant="outline"><a href={downloadUrl} download>
-          {Download && <Download aria-hidden="true" />}{t('media.download')}
-        </a></Button>}>
-        <div className="media-preview-body" data-media-kind={file.mediaType}>
-          {!file.playable || error
-            ? <StatusMessage kind="info">{t(file.playable ? 'media.previewFailed' : 'media.large')}</StatusMessage>
-            : <MediaPreview file={file} ownerId={principal.id} onError={() => setError(true)} />}
-        </div>
-      </DialogPanel>
-    </Dialog>
-  }
+  const PhotoGallery = createPhotoGallery({ React, ui, icons, MediaPreview })
+  const { GalleryRoot, GalleryExplorer, VirtualAlbumEditor } = createVirtualAlbumViews({ React, ui, icons, invokeAction, requestPlugin, useRevalidatedResource, locationHref })
+  const useOptimisticPhotoCache = createUseOptimisticPhotoCache(React, photoCacheBridge ?? createPhotoCacheActionBridge(invokeAction, session))
 
   function MediaPage({ principal }) {
     const { t, locale } = useTranslation()
-    const [type, setType] = useState('all')
-    const [input, setInput] = useState('')
-    const [query, setQuery] = useState('')
-    const [selected, setSelected] = useState(null)
-    const opener = useRef(null)
-    const search = useRef(null)
-    const subscribe = useCallback(listener => subscribePlayback(principal.id, listener), [principal.id])
-    const getSnapshot = useCallback(() => playbackSnapshot(principal.id), [principal.id])
-    const saved = useSyncExternalStore(subscribe, getSnapshot, () => '')
-    const bookmarks = useMemo(() => decodePlayback(saved).slice(0, 12), [saved])
-    const resumeIds = bookmarks.map(item => item.id).sort().join(',')
-    const readResume = useCallback(signal => requestPlugin('media', 'resume', {
-      parameters: { ids: resumeIds }, signal,
-    }), [resumeIds])
-    const resume = useRevalidatedResource(resumeIds ? readResume : null, 45_000, { keepLastValue: true })
-    const resumeEntries = new Map((resume.state.value?.entries ?? []).map(file => [file.id, file]))
-    const continuing = bookmarks.flatMap(bookmark => {
-      const file = resumeEntries.get(bookmark.id)
-      return file && playbackMatches(bookmark, file) ? [{ file, bookmark }] : []
-    }).slice(0, 6)
+    const navigation = useNavigation()
+    const renderFileToolbar = useFileToolbar?.()
+    const workspace = useWorkspace?.()
+    const [photoLoading, setPhotoLoading] = useState(false)
+    const [directoryLoading, setDirectoryLoading] = useState(false)
+    const [photoStale, setPhotoStale] = useState(false)
+    const [localSource, setLocalSource] = useState(null)
+    const [localEditor, setLocalEditor] = useState(null)
+    const [sourceRevision, setSourceRevision] = useState(0)
+    const lastLiveSource = useRef(null)
+    const photoIdentity = JSON.stringify([principal.id, principal.credential?.kind, principal.permissions, principal.groupIds])
+    const requestedValue = navigation ? new URLSearchParams(navigation.search).get('photo-source') : localSource
+    const requestedSource = sharedOnly && requestedValue === 'personal' ? null : requestedValue
+    const editorId = navigation ? new URLSearchParams(navigation.search).get('photo-virtual') : localEditor
+    const sourceHint = requestedSource?.startsWith('nas:') ? requestedSource.slice(4) : null
+    const optimistic = useOptimisticPhotoCache(principal, photoIdentity, !sharedOnly && Boolean(sourceHint), sourceHint)
+    const readPhotoSources = useCallback(async signal => {
+      let response
+      try { response = await requestPlugin('media', sharedOnly ? 'shared-photo-sources' : 'photo-sources', { signal }) }
+      catch (error) {
+        if (error?.status === 401) error.code = 'session_invalid'
+        else if (error?.status === 403) error.code = 'source_access_revoked'
+        throw error
+      }
+      if (!response || !Array.isArray(response.sources)) throw new TypeError('Invalid photo sources')
+      const ids = new Set()
+      const items = response.sources.map(source => {
+        if (!source || typeof source.id !== 'string' || !source.id || source.id.length > 256 || ids.has(source.id) ||
+            typeof source.label !== 'string' || !source.label) throw new TypeError('Invalid photo source')
+        ids.add(source.id)
+        if (source.kind !== undefined && !['ordinary', 'virtual'].includes(source.kind)) throw new TypeError('Invalid photo source kind')
+        return { id: source.id, label: source.label, kind: source.kind ?? 'ordinary', canManage: source.kind === 'virtual' && source.canManage === true,
+          ...(typeof source.cacheNamespace === 'string' && source.cacheNamespace.length > 0 && source.cacheNamespace.length <= 256 &&
+            { cacheNamespace: source.cacheNamespace }) }
+      })
+      return { sources: sharedOnly ? items.filter(source => source.kind === 'virtual') : items,
+        canManageVirtual: !sharedOnly && response.canManageVirtual === true }
+    }, [requestPlugin, sharedOnly])
+    const { state: sourceState, refresh: refreshPhotoSources, isFetching: sourceFetching } =
+      useRevalidatedResource(readPhotoSources, 45_000, { trackFetching: true })
+    const sources = sourceState.phase === 'ready' ? sourceState.value.sources : []
+    const canManageVirtual = sourceState.phase === 'ready' && sourceState.value.canManageVirtual
+    const sourceValue = requestedSource
+    const localSourceFallback = sourceState.phase !== 'ready' && optimistic.value?.source &&
+      'nas:' + optimistic.value.source.id === sourceValue ? optimistic.value.source : null
+    const foundSource = sourceValue?.startsWith('nas:') ? sources.find(source => 'nas:' + source.id === sourceValue) ?? localSourceFallback : null
+    const selectedSource = foundSource && optimistic.blockedSource !== foundSource.id ? foundSource : null
+    const galleryRoot = sourceValue === null || sourceValue === 'personal'
+    const personal = !sharedOnly && (sourceValue === 'personal' || galleryRoot)
+    const waitingSource = !personal && sourceState.phase === 'loading'
+    const sourceUnavailable = !personal && sourceState.phase === 'unavailable'
+    const invalidSource = sourceValue !== null && !personal && !selectedSource && !waitingSource && !sourceUnavailable
+    const cached = selectedSource && optimistic.value?.source.id === selectedSource.id ? optimistic.value : null
+    useLayoutEffect(() => {
+      if (sourceState.phase !== 'ready' || !selectedSource) return
+      const next = { id: selectedSource.id, namespace: selectedSource.cacheNamespace ?? null }, previous = lastLiveSource.current
+      lastLiveSource.current = next
+      if (previous?.id === next.id && previous.namespace !== next.namespace) {
+        if (cached) optimistic.invalidate('source_changed')
+        setSourceRevision(value => value + 1)
+      }
+    }, [sourceState.phase, selectedSource?.id, selectedSource?.cacheNamespace])
     useEffect(() => {
-      const pending = setTimeout(() => setQuery(input.trim()), 220)
-      return () => clearTimeout(pending)
-    }, [input])
-    const read = useCallback(signal => requestPlugin('media', 'library', {
-      parameters: { type: type === 'all' ? undefined : type, q: query || undefined },
-      signal,
-    }), [type, query])
-    const { state } = useRevalidatedResource(read, 45_000, { keepLastValue: true })
-    const { entries, truncated } = state.value ?? {}
-    const loading = state.phase === 'loading'
-    const failed = state.phase === 'unavailable'
-    function openPreview(file, event) {
-      opener.current = event.currentTarget
-      setSelected(file)
+      if (!optimistic.value) return
+      const code = sourceState.code
+      if (sourceState.phase === 'unavailable' && ['session_invalid', 'source_access_revoked', 'source_removed', 'source_changed'].includes(code)) {
+        optimistic.invalidate(code); return
+      }
+      if (sourceState.phase === 'ready' && !sources.some(source => source.id === optimistic.value.source.id)) {
+        optimistic.invalidate('source_removed')
+      }
+    }, [sourceState, optimistic.value])
+    function chooseSource(event) {
+      const next = event.target.value
+      if (sharedOnly && next === 'personal' || next !== 'personal' && !sources.some(source => 'nas:' + source.id === next)) return
+      setPhotoStale(false)
+      if (!navigation) { setLocalSource(next); return }
+      const url = new URL(window.location.href)
+      url.searchParams.set('photo-source', next)
+      navigation.replace(url.pathname + url.search + url.hash)
     }
-    function closePreview() {
-      setSelected(null)
-      requestAnimationFrame(() => (opener.current?.isConnected ? opener.current : search.current)?.focus())
+    function changeEditor(value, sourceId, toRoot = false) {
+      if (!navigation) { setLocalEditor(value); if (sourceId) setLocalSource('nas:' + sourceId); else if (toRoot) setLocalSource(null); return }
+      const url = new URL(window.location.href)
+      if (value) url.searchParams.set('photo-virtual', value); else url.searchParams.delete('photo-virtual')
+      if (sourceId) url.searchParams.set('photo-source', 'nas:' + sourceId)
+      else if (toRoot) url.searchParams.delete('photo-source')
+      navigation.navigate(url.pathname + url.search + url.hash)
+    }
+    function backToGalleryRoot() {
+      if (!navigation) { setLocalSource(null); return }
+      const url = new URL(window.location.href)
+      url.searchParams.delete('photo-source')
+      navigation.replace(url.pathname + url.search + url.hash)
+    }
+    const busy = sourceState.phase === 'loading' || sourceFetching || Boolean(selectedSource && photoLoading) || directoryLoading
+    const galleryActions = [
+      ...(canManageVirtual && icons.Plus ? [{ id: 'virtual-add', label: t('media.addVirtualDirectory'), icon: icons.Plus,
+        onClick: () => changeEditor('new') }] : []),
+      ...(selectedSource?.kind === 'virtual' && selectedSource.canManage && icons.Info ?
+        [{ id: 'virtual-manage', label: t('media.editVirtualDirectory'), icon: icons.Info,
+          onClick: () => changeEditor(selectedSource.id) }] : []),
+    ]
+    if (optimistic.blockedSession) return null
+    if (editorId) {
+      if (sourceState.phase === 'loading') return <StatusMessage kind="info">{t('media.virtualLoading')}</StatusMessage>
+      if (sourceState.phase === 'unavailable') return <StatusMessage kind="error">{t('media.virtualUnavailable')}</StatusMessage>
+      const permitted = canManageVirtual && (editorId === 'new' || sources.some(source => source.id === editorId && source.canManage))
+      if (!permitted) return <StatusMessage kind="error">{t('media.virtualAccessDenied')}</StatusMessage>
+      return <VirtualAlbumEditor key={editorId} id={editorId} t={t} onClose={() => changeEditor(null)} onSaved={result => {
+        refreshPhotoSources(); changeEditor(null, null, true)
+      }} />
     }
     return <section className="media-workspace" aria-label={t('module.media')}>
-      <PageToolbar className="media-toolbar">
-        {ui.ToolbarSearch ? <ui.ToolbarSearch ref={search} label={t('media.search')} value={input} maxLength={100} onChange={setInput} /> : <div className="media-search-area">
-          <label className="media-search">
-            {Search && <Search aria-hidden="true" size={16} />}
-            <input ref={search} type="search" aria-label={t('media.search')} placeholder={t('media.search')}
-              value={input} maxLength={100} onChange={event => setInput(event.target.value)} />
-          </label>
-        </div>}
-        <div className="media-filters" role="group" aria-label={t('media.filter')}>
-          {['all', ...mediaTypes].map(value => (
-            <Button type="button" size="sm" variant="ghost" key={value} aria-pressed={type === value} onClick={() => setType(value)}>
-              {t('media.' + value)}
-            </Button>
-          ))}
-        </div>
-      </PageToolbar>
-      {loading && <StatusMessage kind="info">{t('media.loading')}</StatusMessage>}
-      {failed && <StatusMessage kind="error">{t('media.unavailable')}</StatusMessage>}
-      {!loading && !failed && !entries?.length && <div className="media-empty" role="status">
-        {Film && <Film aria-hidden="true" size={26} />}<p>{t('media.empty')}</p>
+      {PageProgress && busy && <PageProgress label={t('media.photoLoading')} />}
+      {sourceUnavailable && !cached?.page && <div className="media-photo-error">
+        <StatusMessage kind="error">{t('media.locationUnavailable')}</StatusMessage>
+        <Button type="button" variant="outline" onClick={refreshPhotoSources}>{t('media.refresh')}</Button>
       </div>}
-      {type === 'all' && !input.trim() && continuing.length > 0 && <section className="media-continue" aria-label={t('media.continue')}>
-        <h2>{t('media.continue')}</h2>
-        <ul className="media-continue-grid" role="list">
-          {continuing.map(({ file, bookmark }) => <li key={file.id}>
-            <ContinueCard {...{ file, bookmark, t, locale }} open={event => openPreview(file, event)} />
-          </li>)}
-        </ul>
-      </section>}
-      {entries?.length > 0 && <ul className="media-grid" role="list">
-        {entries.map(file => <li key={file.id}>
-          <MediaCard file={file} t={t} locale={locale} open={event => openPreview(file, event)} />
-        </li>)}
-      </ul>}
-      {truncated && <StatusMessage kind="info">{t('media.truncated')}</StatusMessage>}
-      {selected && <PreviewDialog file={selected} principal={principal} locale={locale} t={t} close={closePreview} />}
+      {invalidSource && <StatusMessage kind="error">{t('media.locationUnavailable')}</StatusMessage>}
+      {galleryRoot && !sharedOnly && sourceState.phase === 'unavailable' && <StatusMessage kind="error">{t('media.directoriesUnavailable')}</StatusMessage>}
+      {galleryRoot && <GalleryRoot key={JSON.stringify([photoIdentity, sharedOnly])} principal={principal} sources={sources}
+        sourcesReady={sourceState.phase === 'ready'} sharedOnly={sharedOnly} {...{ t, locale, FilePage }}
+        renderToolbar={renderFileToolbar} compact={workspace?.compact} toolbarActions={galleryActions} personalImageHref={mediaUrl}
+        onDirectoryLoading={setDirectoryLoading} onSelectSource={id => chooseSource({ target: { value: 'nas:' + id } })} />}
+      {selectedSource && <GalleryExplorer key={JSON.stringify([photoIdentity, selectedSource.id, sourceRevision])}
+        source={selectedSource} sharedOnly={sharedOnly} cached={cached} t={t} PhotoGallery={PhotoGallery} onDirectoryLoading={setDirectoryLoading}
+        onBackToRoot={backToGalleryRoot} {...{ FilePage }} renderToolbar={renderFileToolbar} compact={workspace?.compact} toolbarActions={galleryActions}
+        toolbarStatus={cached?.page && (sourceUnavailable || photoStale) ? { label: t('media.cacheUpdateShort'), detail: t('media.cacheUpdateFailed') } : null}
+        common={{ onLoadingChange: setPhotoLoading, onStaleChange: setPhotoStale, onExplicitInvalid: optimistic.invalidate, requestPlugin, t, locale }} />}
     </section>
   }
 

@@ -27,6 +27,20 @@ export interface StorageEntry {
   updatedAt: string
 }
 
+/** An in-process receipt binding a range read to the same file revision. */
+export type StorageReadVersion = object
+export interface StorageReadOptions {
+  includeVersion?: boolean
+  range?: { start: number; end: number }
+  version?: StorageReadVersion
+}
+export interface StorageReadResult {
+  entry: StorageEntry
+  stream: Readable
+  version?: StorageReadVersion
+  range?: { start: number; end: number }
+}
+
 export interface StorageQuota {
   usedBytes: number
   reservedBytes: number
@@ -35,7 +49,8 @@ export interface StorageQuota {
 
 export interface Upload {
   body: Readable | AsyncIterable<Uint8Array | string>
-  size: number
+  /** Omit when the length is unknown; quota is reserved as bytes arrive. */
+  size?: number
   signal?: AbortSignal
 }
 
@@ -122,12 +137,23 @@ export interface TreeUpload {
   onProgress?(completed: number, total: number): Promise<void>
 }
 
+export interface TreeStreamUpload {
+  parentId?: string | null
+  name: string
+  items: AsyncIterable<(
+    { kind: 'directory' } | { kind: 'file'; size: number; body: Readable | AsyncIterable<Uint8Array | string> }
+  ) & { path: readonly string[]; updatedAt?: string }>
+  signal?: AbortSignal
+  onProgress?(completed: number, total?: number): Promise<void>
+}
+
 export interface StorageService {
   list(principal: Principal, namespace: Namespace, input?: Pick<EntryLocation, 'parentId'>): Promise<StorageEntry[]>
   mkdir(principal: Principal, namespace: Namespace, input: EntryLocation & { name: string }): Promise<StorageEntry>
-  read(principal: Principal, namespace: Namespace, id: string): Promise<{ entry: StorageEntry; stream: Readable }>
+  read(principal: Principal, namespace: Namespace, id: string, options?: StorageReadOptions): Promise<StorageReadResult>
   write(principal: Principal, namespace: Namespace, input: Upload & EntryLocation & { name: string }): Promise<StorageEntry>
   writeTree(principal: Principal, namespace: `user:${string}`, input: TreeUpload): Promise<StorageEntry>
+  writeTreeStream(principal: Principal, namespace: `user:${string}`, input: TreeStreamUpload): Promise<StorageEntry>
   replace(principal: Principal, namespace: Namespace, id: string, input: Upload): Promise<StorageEntry>
   move(principal: Principal, namespace: Namespace, id: string, input: EntryLocation): Promise<StorageEntry>
   transfer(principal: Principal, namespace: `user:${string}`, input: EntryTransfer): Promise<StorageEntry[]>
@@ -203,6 +229,8 @@ export interface ObjectTransaction {
   get(id: string): Promise<{ version: string; data: Uint8Array } | null>
   begin(): Promise<string>
   stage(input: { transaction: string; id: string; data: Uint8Array }): Promise<void>
+  /** New providers can stage a batch of removals. The objects remain readable until commit. */
+  stageRemove?(input: { transaction: string; remove: string[] }): Promise<void>
   commit(input: { transaction: string; id: string; expected: string | null; data: Uint8Array;
     remove?: string[] }): Promise<string>
   abort(transaction: string): Promise<void>

@@ -39,7 +39,6 @@
   "dependencies": {
     "@simplewebauthn/browser": "14.0.0",
     "@simplewebauthn/server": "14.1.0",
-    "openid-client": "6.9.0",
-    "tldts": "7.5.5"
+    "openid-client": "6.9.0"
   }
 }

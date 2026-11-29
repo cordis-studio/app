@@ -95,10 +95,6 @@ export function createPersonalCredentials({ center, platform, requireSession, ca
     try {
       value = await contributor[method]({ principal, credential, input })
     } catch (error) {
-      // Provider failures must not escape with provider-specific details.
-      if (error?.status === 503 && ['engine_unavailable', 'unavailable'].includes(error.code)) {
-        fail('credential_provider_unavailable', 503)
-      }
       if (domainErrors.has(error?.code) && domainErrors.get(error.code) === error.status) fail(error.code, error.status)
       fail('credential_provider_unavailable', 503)
     }

@@ -171,7 +171,6 @@ export async function registerProxySubscriptions(ctx, {
   const store = ctx.pluginState
   const credentials = createProxyCredentialAdapter(ctx.credentials)
   const origin = normalizeOrigin(publicOrigin)
-  const downloadTransport = origin?.startsWith('https://') ? 'https' : 'loopback-development'
   const lifetime = new AbortController()
   const listeners = new Set()
   const refreshing = new Set()
@@ -818,10 +817,9 @@ export async function registerProxySubscriptions(ctx, {
     manage: ({ principal, credential }) => issueSubscriptionLink(principal, credential.id),
   })
 
-  ctx.route('subscription/:token', { method: 'GET', public: true, requireHttps: true, allowLoopbackHttp: true }, (_request, context) => {
-    const { params, auditCredential, trustedOrigin, trustedTransport } = context
+  ctx.route('subscription/:token', { method: 'GET', public: true }, (_request, { params, auditCredential }) => {
     const startedAt = Date.now()
-    if (lifetime.signal.aborted || !origin || trustedOrigin !== origin || trustedTransport !== downloadTransport) return ctx.respond(404)
+    if (lifetime.signal.aborted) return ctx.respond(404)
     const match = readCredential(adapter => adapter.resolveLink(params.token))
     const requestAudit = match && auditCredential?.('proxy-subscription', match.id, 'download') === true
     const grant = match && activeGrants.get(match.id)

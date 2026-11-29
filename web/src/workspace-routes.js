@@ -5,7 +5,7 @@ const personalCredentialPath = /^\/app\/plugins\/identity\/me\/credentials\/(?!(
 const personalCredentialListHash = '#/app/plugins/identity/me?tab=credentials'
 
 export function legacyRoutePath(hash) {
-  if (hash === personalCredentialListHash) return hash.slice(1)
+  if (hash === personalCredentialListHash || /^#\/app\/plugins\/storage\/media\?[^#]*$/i.test(hash ?? '')) return hash.slice(1)
   if (typeof hash === 'string' && hash.startsWith('#') && personalCredentialPath.test(hash.slice(1))) return hash.slice(1)
   if (!legacyRoute.test(hash ?? '')) return undefined
   const path = hash.slice(1)

@@ -21,7 +21,7 @@ const groups = [
     'docker_host_not_configured', 'docker_vendor_identity_unconfigured', 'docker_host_status_unavailable',
     'docker_resource_limits_unavailable', 'docker_root_mismatch', 'docker_mutation_unavailable',
     'engine_operation_failed', 'engine_timeout', 'engine_unavailable', 'external_source_unavailable', 'image_pull_failed',
-    'invalid_engine_response', 'task_unavailable', 'backup_maintenance',
+    'invalid_engine_response', 'task_unavailable', 'backup_maintenance', 'sftp_policy_unverified', 'sftp_policy_expired',
   ]],
   [504, 'The device operation timed out.', ['device_timeout', 'docker_preflight_timeout']],
   [507, 'Insufficient space for this operation.', ['docker_insufficient_space']],

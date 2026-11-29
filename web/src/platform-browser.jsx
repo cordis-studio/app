@@ -15,7 +15,7 @@ import * as identity from '@personal-platform/identity-plugin/browser'
 import * as vault from '@personal-platform/private-vault/browser'
 import { createVaultClient } from '@personal-platform/private-vault/client'
 import { createMediaPage, createMediaPreview, mediaMessages } from '../../plugins/media/browser.jsx'
-import { maximumMediaBytes, mediaFormat } from '../../plugins/media/formats.js'
+import { mediaFormat } from '../../plugins/media/formats.js'
 import { createBackupsPage, backupsMessages } from '../../plugins/backups/browser.jsx'
 import { createDownloadsPage, downloadsMessages } from '../../plugins/downloads/browser.jsx'
 import { createExternalStoragePage, externalStorageMessages } from '../../plugins/external-storage/browser.jsx'
@@ -34,7 +34,7 @@ import { useWorkspaceBreadcrumbs } from './components/WorkspaceBreadcrumbs.jsx'
 import { localeStore, useLocale, useTranslation } from './i18n.js'
 import { createSessionStore, invokeAction, requestPlugin } from './platform-client.js'
 import { useRevalidatedResource } from './use-revalidated-resource.js'
-import { FileWorkspace } from './file-workspace.js'
+import { FileWorkspace, remoteFolderPath } from './file-workspace.js'
 import { TaskWorkspace } from './task-workspace.js'
 import { WorkspaceToolbar, workspaceToolbarTarget } from './workspace-toolbar.js'
 import { useWorkspaceRouteNavigation } from './use-workspace-navigation.js'
@@ -136,8 +136,6 @@ export async function createPlatformBrowser(host, { authOutcome } = {}) {
   }
   const cleanup = []
   let SignIn
-  let CertificateAction
-  let HttpWorkspaceWarning
   let PublicProfilePage
   let SharedFilePage
 
@@ -243,8 +241,6 @@ export async function createPlatformBrowser(host, { authOutcome } = {}) {
             Link2, Monitor, Pencil, Search, Trash2, Unlink2, Upload, Ban, Clock3, Copy, FileImage, RefreshCw, Tag, X },
         })
         SignIn = views.SignIn
-        CertificateAction = views.CertificateAction
-        HttpWorkspaceWarning = views.HttpWorkspaceWarning
         PublicProfilePage = views.PublicProfilePage
         pages.route({ id: 'personal', path: 'me', title: { key: 'personal', fallback: '我的' },
           icon: UserRound, component: views.PersonalPage })
@@ -317,9 +313,7 @@ export async function createPlatformBrowser(host, { authOutcome } = {}) {
         create: useModuleTranslation => {
           const Page = createPage({
             React, ui, useSession, requestPlugin, useRevalidatedResource, MediaPreview,
-            canPreviewImage: file => mediaFormat(file)?.kind === 'image' &&
-              (typeof file.size !== 'number' || file.size <= maximumMediaBytes),
-            imageMime: file => { const format = mediaFormat(file); return format?.kind === 'image' ? format.mime : null },
+            canPreviewImage: file => mediaFormat(file)?.kind === 'image',
             icons: {
               ...fileIcons, FolderOpen, FolderPlus,
               ArrowDown, ArrowDownUp, ArrowLeft, ArrowRight, ArrowUp, ChevronRight, ChevronUp, ClipboardPaste, Clock3, Cloud, CloudOff, Copy, Download, Ellipsis, Eye, EyeOff, HardDrive,
@@ -363,15 +357,19 @@ export async function createPlatformBrowser(host, { authOutcome } = {}) {
     }
 
     for (const [id, labelKey, label, icon, messages, factory] of [
-      ['media', 'module.media', '媒体库', Film, mediaMessages, createMediaPage],
+      ['media', 'module.media', '图库', Image, mediaMessages, createMediaPage],
+      ['shared-gallery', 'media.sharedGallery', '共享图库', Image, mediaMessages, createMediaPage],
       ['backups', 'title', '备份', Archive, backupsMessages, createBackupsPage],
       ['downloads', 'module.title', '下载', Download, downloadsMessages, createDownloadsPage],
       ['external-storage', 'title', '外部存储', Cloud, externalStorageMessages, createExternalStoragePage],
     ]) {
       await mountPage(id, {
-        label, labelKey, messages, icon, permission: 'storage:access', menu: !['media', 'external-storage'].includes(id),
+        label, labelKey, messages, icon, permission: id === 'shared-gallery' ? undefined : 'storage:access',
+        menu: !['media', 'external-storage'].includes(id),
         create: useModuleTranslation => factory({
-          React, ui, useSession, requestPlugin, invokeAction, readTask, useRevalidatedResource, useFileMenuContributions,
+          React, ui, useSession, session, requestPlugin, invokeAction, readTask, useRevalidatedResource, useFileMenuContributions,
+          sharedOnly: id === 'shared-gallery',
+          ...(id === 'media' && { locationHref: remoteFolderPath }),
           FilePage: SharedFilePage,
           useFileToolbar: () => {
             const slot = workspaceToolbarTarget(useContext(WorkspaceToolbar))
@@ -453,7 +451,7 @@ export async function createPlatformBrowser(host, { authOutcome } = {}) {
   window.addEventListener('online', refreshWorkspace, { signal: controller.signal })
   refresh()
   return {
-    registry, session, useSession, SignIn, CertificateAction, HttpWorkspaceWarning, PublicProfilePage, syncPlugins, refreshSession: refresh,
+    registry, session, useSession, SignIn, PublicProfilePage, syncPlugins, refreshSession: refresh,
     async dispose() {
       controller.abort()
       unsubscribeSession()

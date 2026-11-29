@@ -7,7 +7,7 @@ import { passkeySchema } from './passkey-schema.js'
 import { credentialCenterSchema } from './credential-center.js'
 
 const applicationId = 0x43494453
-export const identitySchemaVersion = 12
+export const identitySchemaVersion = 11
 const version = identitySchemaVersion
 function migratePlatformCredentials(db) {
   // Preserve the original digest and stable ID in the authority. The old table
@@ -112,7 +112,6 @@ const keyUsageSchema = `
   CREATE INDEX key_usage_key ON api_key_usage (key_id, sequence DESC);
   CREATE INDEX key_usage_time ON api_key_usage (occurred_at);
 `
-const sessionOriginSchema = 'ALTER TABLE sessions ADD COLUMN origin TEXT;'
 
 function addGroupMetadata(db) {
   const columns = new Set(db.prepare('PRAGMA table_info(groups)').all().map(column => column.name))
@@ -207,7 +206,6 @@ export function openDatabase(path) {
           db.exec(credentialCenterSchema)
           migratePlatformCredentials(db)
         }
-        if (existing < 12) db.exec(sessionOriginSchema)
         db.exec(`PRAGMA user_version = ${version};`)
         return
       }
@@ -221,7 +219,6 @@ export function openDatabase(path) {
       db.exec(credentialLifetimesSchema)
       db.exec(loginHistorySchema)
       db.exec(keyUsageSchema)
-      db.exec(sessionOriginSchema)
       db.exec(credentialCenterSchema)
       addGroupMetadata(db)
       db.exec(passkeySchema)

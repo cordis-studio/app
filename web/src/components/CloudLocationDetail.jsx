@@ -71,7 +71,7 @@ export function CloudLocationDetail({ source, canConfigure, onConfigure, onSyncT
   const accountParts = [...new Set([aboutValue?.account?.displayName, aboutValue?.account?.emailAddress]
     .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim()))]
   const verified = source.type === 'google-drive' && !checkingAbout && aboutValue?.cached === false && aboutValue?.refreshing === false && aboutValue?.stale === false
-  const provider = { 'google-drive': 'Google Drive', webdav: 'WebDAV', onedrive: 'OneDrive' }[source.type]
+  const provider = { 'google-drive': 'Google Drive', webdav: 'WebDAV', sftp: 'SFTP', onedrive: 'OneDrive' }[source.type]
   useWorkspaceBreadcrumbs([{ label: t('location.detail'), icon: Info }], {
     back: { label: sidebarLocationPresentation(source).tooltip, onActivate: onClose }, root: { onActivate: onClose },
   })

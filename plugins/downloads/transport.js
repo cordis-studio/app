@@ -3,8 +3,6 @@ import { request as requestHttps } from 'node:https'
 import { request as requestHttp } from 'node:http'
 import { BlockList, isIP } from 'node:net'
 
-export const maxDownloadBytes = 128 * 1024 * 1024
-const downloadDeadline = 120_000
 const hostnamePattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const reservedHostname = /(?:^|\.)(?:localhost|local|internal|test|invalid|example|onion|home\.arpa)$/i
 
@@ -96,7 +94,7 @@ export function createPublicHttpsRequest({ resolve = lookup, connect, connectHtt
 export function createDownloadTransport(options) {
   const open = createPublicHttpsRequest(options)
   return async function openDownload(url, signal, { allowedOrigins = [] } = {}) {
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(downloadDeadline)])
+    const deadline = signal
     let current = parseDownloadUrl(url.href)
     let response
     for (let redirects = 0; ; redirects++) {
@@ -111,12 +109,15 @@ export function createDownloadTransport(options) {
     const { headers } = response
     const length = headers['content-length']
     const encoding = headers['content-encoding']
-    const size = typeof length === 'string' && /^\d{1,12}$/.test(length) ? Number(length) : -1
-    if (deadline.aborted || response.statusCode !== 200 || size < 0 || size > maxDownloadBytes || headers['transfer-encoding'] ||
+    const size = typeof length === 'string' && /^\d+$/.test(length) ? Number(length) : undefined
+    const invalidLength = length !== undefined && (!Number.isSafeInteger(size) || size < 0)
+    const transfer = headers['transfer-encoding']
+    if (deadline.aborted || response.statusCode !== 200 || invalidLength ||
+        (transfer !== undefined && (typeof transfer !== 'string' || transfer.toLowerCase() !== 'chunked' || length !== undefined)) ||
         (encoding !== undefined && (typeof encoding !== 'string' || encoding.toLowerCase() !== 'identity'))) {
       response.destroy()
       deadline.throwIfAborted()
-      throw new Error('Download source must provide a bounded file directly')
+      throw new Error('Download source did not return a supported file')
     }
     return { stream: response, size, signal: deadline }
   }

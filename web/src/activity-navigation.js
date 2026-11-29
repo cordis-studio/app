@@ -1,6 +1,7 @@
 // New plugin destinations start in More unless the user pins them.
 const defaultPinned = new Set([
   '#overview', '#/app/plugins/storage', '#/app/plugins/device', '#/app/plugins/tasks', '#/app/plugins/downloads',
+  '#/app/plugins/shared-gallery',
 ])
 
 export function navigationIsPinned(href, preferences = {}) {

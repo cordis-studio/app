@@ -1,4 +1,3 @@
-import { copyText } from './copy-text.js'
 import { defaultSubscriptionMode, useSubscriptionCancellation } from './subscription-cancel.js'
 import { ProviderMark } from './provider-mark.jsx'
 import { providerBalanceKind, providerBrand, providerBrands, providerLinks } from './provider-brand.js'
@@ -673,7 +672,8 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
   function CopyControl({ value, label, t }) {
     const [feedback, setFeedback] = useState('')
     async function copy() {
-      setFeedback(t(await copyText(value) ? 'gatewayCopied' : 'gatewayCopyFailed'))
+      try { await navigator.clipboard.writeText(value); setFeedback(t('gatewayCopied')) }
+      catch { setFeedback(t('gatewayCopyFailed')) }
     }
     return <span className="gateway-copy"><Button type="button" size="icon" variant="ghost" title={label} aria-label={label} onClick={copy}>
       <Copy size={16} aria-hidden="true" /></Button><span className="gateway-copy-status" role="status">{feedback}</span></span>
@@ -1220,8 +1220,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
                 {clearCredential ? <RotateCcw size={16} aria-hidden="true" /> : <Trash size={16} aria-hidden="true" />}</Button>
             </div>}</div>
             <input id={credentialId} type="password" autoComplete="new-password" value={credential} disabled={clearCredential} onChange={event => setCredential(event.target.value)} />
-            {savedCredential && <div className="gateway-revealed-credential"><input type="text" autoComplete="off" readOnly aria-label={t('gatewaySavedCredential')} value={savedCredential} />
-              <CopyControl value={savedCredential} label={t('gatewayCopyKey')} t={t} /></div>}
+            {savedCredential && <input type="text" autoComplete="off" readOnly aria-label={t('gatewaySavedCredential')} value={savedCredential} />}
             {clearCredential && <small>{t('gatewayClearCredential')}</small>}
             {revealFailed && <StatusMessage kind="error">{t('gatewayRevealFailed')}</StatusMessage>}</div>}
           <fieldset className="gateway-capabilities"><legend><Layers size={16} aria-hidden="true" />{t('gatewayCapabilities')}</legend>
@@ -1252,8 +1251,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
                 {clearBalanceCredential ? <RotateCcw size={16} aria-hidden="true" /> : <Trash size={16} aria-hidden="true" />}</Button></div>}
             </div><input id={balanceKeyId} type="password" autoComplete="new-password" value={balanceCredential} disabled={clearBalanceCredential}
               onChange={event => setBalanceCredential(event.target.value)} />
-              {savedBalanceCredential && <div className="gateway-revealed-credential"><input type="text" autoComplete="off" readOnly aria-label={t('gatewaySavedCredential')} value={savedBalanceCredential} />
-                <CopyControl value={savedBalanceCredential} label={t('gatewayCopyKey')} t={t} /></div>}
+              {savedBalanceCredential && <input type="text" autoComplete="off" readOnly aria-label={t('gatewaySavedCredential')} value={savedBalanceCredential} />}
               {clearBalanceCredential && <small>{t('gatewayClearCredential')}</small>}{revealFailed && <StatusMessage kind="error">{t('gatewayRevealFailed')}</StatusMessage>}</div>}
           <div className="gateway-field"><div className="gateway-field-heading"><label htmlFor={modelsId}><Layers size={16} aria-hidden="true" />{t('gatewayModels')}</label>
             {!item?.managed && <FieldHelp label={t('gatewayModels')} text={t('gatewayModelsHint')} t={t} />}</div>
@@ -1346,7 +1344,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
             {session.userCode && <p><strong>{t('gatewayDeviceCode')}:</strong> {session.userCode}</p>}
             {status !== 'ok' && <form className="gateway-form" onSubmit={submit}>
               <label><span><Globe size={16} aria-hidden="true" />{t('gatewayCallback')}</span>
-                <input type="url" autoComplete="off" spellCheck={false} value={callback} onChange={event => setCallback(event.target.value)} />
+                <input type="url" value={callback} onChange={event => setCallback(event.target.value)} />
                 <small>{t('gatewayCallbackHint')}</small></label>
               <Button type="submit" disabled={pending || !callback.trim()}>{t('gatewaySubmitCallback')}</Button>
             </form>}
@@ -1359,7 +1357,9 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
     </Dialog>
   }
 
-  function FishMcpDialog({ source, onClose, onConnected, canAuto, t }) {
+  function FishMcpDialog({ source, onClose, onConnected, t }) {
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+    const canAuto = window.location.protocol === 'https:' || local
     const [mode, setMode] = useState(canAuto ? 'automatic' : 'manual')
     const [session, setSession] = useState(null)
     const [status, setStatus] = useState('')
@@ -1384,7 +1384,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
       if (pending) return
       setPending(true); setStatus('')
       try {
-        const value = await request(mode === 'manual' ? 'gateway/fish-mcp/authorize/manual' : 'gateway/fish-mcp/authorize/start', {
+        const value = await request('gateway/fish-mcp/authorize/start', {
           method: 'POST', body: { mode, ...(source && { sourceId: source.id }) },
         })
         setSession(value); setStatus('wait')
@@ -1395,7 +1395,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
       if (pending || !session || !callback.trim()) return
       setPending(true)
       try {
-        const result = await request('gateway/fish-mcp/authorize/finish-manual', {
+        const result = await request('gateway/fish-mcp/authorize/finish', {
           method: 'POST', body: { flowId: session.flowId, callbackUrl: callback.trim() },
         })
         setCallback('')
@@ -2189,7 +2189,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
           </TabsContent>)}
       </Tabs></> : <Empty icon={Server} title={t('gatewayNoMatches')} detail=""><Button asChild variant="ghost"><a href={detailUrl(null)} onClick={event => navigateDetail(event, null)}>{t('gatewayBackUpstreams')}</a></Button></Empty>)}
       {connecting && <SubscriptionDialog source={connecting} onClose={() => setConnecting(null)} t={t} />}
-      {fishConnecting && <FishMcpDialog source={fishConnecting.id ? fishConnecting : null} onClose={() => setFishConnecting(null)} onConnected={changed} canAuto={overview.state.value?.fishMcpAutomaticAvailable === true} t={t} />}
+      {fishConnecting && <FishMcpDialog source={fishConnecting.id ? fishConnecting : null} onClose={() => setFishConnecting(null)} onConnected={changed} t={t} />}
     </div>
     return <div className="gateway-page gateway-resource-page">
       <PageToolbar className="gateway-toolbar"><SearchBox label={t('gatewaySearchUpstreams')} value={query} onChange={setQuery} />
@@ -2239,7 +2239,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
           </GatewayRow>})}</ul>}
       </>}
       {connecting && <SubscriptionDialog source={connecting} onClose={() => setConnecting(null)} t={t} />}
-      {fishConnecting && <FishMcpDialog source={fishConnecting.id ? fishConnecting : null} onClose={() => setFishConnecting(null)} onConnected={changed} canAuto={overview.state.value?.fishMcpAutomaticAvailable === true} t={t} />}
+      {fishConnecting && <FishMcpDialog source={fishConnecting.id ? fishConnecting : null} onClose={() => setFishConnecting(null)} onConnected={changed} t={t} />}
     </div>
   }
 

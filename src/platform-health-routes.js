@@ -1,6 +1,6 @@
 import { httpResponse } from './host.js'
 
-export function installPlatformHealthRoutes(host, health) {
+export function installPlatformHealthRoutes(host, health, origin) {
   const session = principal => principal?.kind === 'user' && principal.credential?.kind === 'session'
   const status = host.registerSystemRoute('/v1/system/health', { permission: 'device:read' }, async (_request, { principal }) => {
     if (!session(principal)) return httpResponse(403, { error: 'forbidden' })
@@ -11,9 +11,8 @@ export function installPlatformHealthRoutes(host, health) {
     try { return health.settings() } catch { return httpResponse(503, { error: 'unavailable' }) }
   })
   const setConfig = host.registerSystemRoute('/v1/system/health/config',
-    { permission: 'plugins:develop', method: 'POST', body: 'json' }, async (request, { principal, input, reauthorize, trustedOrigin }) => {
-      if (!session(principal) || !trustedOrigin || request.headersDistinct?.origin?.length !== 1 ||
-          request.headers.origin !== trustedOrigin || !await reauthorize()) {
+    { permission: 'plugins:develop', method: 'POST', body: 'json' }, async (request, { principal, input, reauthorize }) => {
+      if (!session(principal) || request.headersDistinct.origin?.length !== 1 || request.headers.origin !== origin || !await reauthorize()) {
         return httpResponse(403, { error: 'forbidden' })
       }
       if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 2 ||

@@ -72,7 +72,7 @@ export default function VerifiedActions({ children }) {
 
   async function approve(method) {
     const { current, ticket, input } = flow
-    if (current.working || method === 'passkey' && !passkeyAvailable()) return
+    if (current.working) return
     const { signal } = current.abort
     try {
       if (!current.available()) return finish(current)

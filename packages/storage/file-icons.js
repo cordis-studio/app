@@ -23,11 +23,11 @@ const fileNames = new Map([
 ])
 
 const folderNames = new Map([
-  ['downloads', { icon: 'FolderDown', tone: 'folder' }],
-  ['documents', { icon: 'FileText', tone: 'folder' }],
-  ['music', { icon: 'FileMusic', tone: 'folder' }],
-  ['pictures', { icon: 'FileImage', tone: 'folder' }],
-  ['videos', { icon: 'FileVideoCamera', tone: 'folder' }],
+  ['downloads', { icon: 'FolderDownloads', tone: 'folder' }],
+  ['documents', { icon: 'FolderDocuments', tone: 'folder' }],
+  ['music', { icon: 'FolderMusic', tone: 'folder' }],
+  ['pictures', { icon: 'FolderPictures', tone: 'folder' }],
+  ['videos', { icon: 'FolderVideos', tone: 'folder' }],
 ])
 for (const [english, chinese] of [['downloads', '下载'], ['documents', '文档'], ['music', '音乐'],
   ['pictures', '图库'], ['videos', '视频']]) {

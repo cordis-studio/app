@@ -46,7 +46,7 @@ export async function resolvePath(parts, list, signal, current = []) {
   const trail = []
   for (const [index, name] of parts.entries()) {
     signal.throwIfAborted()
-    const entries = await list(trail.at(-1)?.id, signal)
+    const entries = await list(trail.at(-1)?.id, signal, name)
     signal.throwIfAborted()
     const matches = entries.filter(item => item.kind === 'directory' && item.name === name && typeof item.id === 'string' && item.id)
     if (!matches.length) throw new PathNavigationError('pathMissing')

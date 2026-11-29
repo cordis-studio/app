@@ -119,6 +119,12 @@ export async function nextHead(master) {
   return bytesToId(new Uint8Array(output))
 }
 
+export async function derivedChunkId(master, fileId, ordinal) {
+  requireVaultCrypto()
+  const output = await crypto.subtle.deriveBits(derive('file-chunk-id', fileId, ordinal), master, 256)
+  return bytesToId(new Uint8Array(output))
+}
+
 export function indexKey(master, indexId) {
   return deriveAes(master, 'index-key', indexId)
 }

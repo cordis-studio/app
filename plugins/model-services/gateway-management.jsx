@@ -1,5 +1,4 @@
 import legacyRoutes from './legacy-management-routes.json'
-import { browserUuid } from './browser-random.js'
 
 export const managementMessages = {
   'zh-CN': {
@@ -89,7 +88,7 @@ const fieldNames = {
 }
 const secretName = /^(?:api[-_]?keys?|secret(?:[-_]?key)?|private[-_]?key|client[-_]?secret|password|(?:(?:access|refresh|id|auth|session)[-_]?)?token|credential|authorization)$/i
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-const uid = browserUuid
+const uid = () => globalThis.crypto.randomUUID()
 const operationError = error => error?.code === 'managed_proxy_protected_field' ? 'proxyManagedFieldProtected' : 'proxyOperationFailed'
 
 function makeNode(value, name = '', parents = []) {
@@ -249,33 +248,29 @@ export function createProxyManagementPage({ React, ui, icons, useTranslation, us
     </div>
   }
 
-  function TreeEditor({ node, change, onRandomFailure, t, locale, rootLabel, depth = 0 }) {
+  function TreeEditor({ node, change, t, locale, rootLabel, depth = 0 }) {
     const [adding, setAdding] = useState(false)
     const [field, setField] = useState('')
     const icon = <Settings size={16} aria-hidden="true" />
     if (node.kind === 'object' || node.kind === 'array') {
-      const add = () => {
-        let item
-        const name = node.kind === 'object' ? field.trim() : String(node.children.length + 1)
-        if (node.kind === 'object' && (!name || node.children.some(child => child.name === name))) return true
-        try {
-          let sample = node.kind === 'object' ? '' : node.children[0] ? emptyValue(node.children[0]) : ''
-          if (node.kind === 'array' && !node.children.length && (node.name === 'keys' || node.parents.includes('api-keys'))) {
-            sample = node.name === 'keys' ? { 'api-key': '' } : { name: '', 'base-url': '', keys: [{ 'api-key': '' }] }
+      const add = () => change(node.id, current => {
+        if (current.kind === 'object') {
+          const name = field.trim()
+          if (!name || current.children.some(child => child.name === name)) return
+          current.children.push(makeNode('', name, [...current.parents, current.name]))
+        } else {
+          let sample = current.children[0] ? emptyValue(current.children[0]) : ''
+          if (!current.children.length && (current.name === 'keys' || current.parents.includes('api-keys'))) {
+            sample = current.name === 'keys' ? { 'api-key': '' } : { name: '', 'base-url': '', keys: [{ 'api-key': '' }] }
           }
-          item = makeNode(sample, name, [...node.parents, node.name])
-        } catch { onRandomFailure(); return false }
-        change(node.id, current => {
-          if (current.kind !== node.kind || current.kind === 'object' && current.children.some(child => child.name === name)) return
-          current.children.push(item)
-        })
-        return true
-      }
+          current.children.push(makeNode(sample, String(current.children.length + 1), [...current.parents, current.name]))
+        }
+      })
       return <details className="gateway-tree-group" open={depth === 0 || undefined}>
         <summary><Layers size={16} aria-hidden="true" />{depth === 0 && rootLabel ? rootLabel : (fieldNames[node.name]?.[locale.startsWith('zh') ? 0 : 1] ?? node.name) || t('proxyConfig')}
           <ChevronDown className="gateway-group-chevron" size={16} aria-hidden="true" /></summary>
         <div className="gateway-tree-children">{node.children.map(child => <div className="gateway-tree-item" key={child.id}>
-          <TreeEditor node={child} change={change} onRandomFailure={onRandomFailure} t={t} locale={locale} depth={depth + 1} />
+          <TreeEditor node={child} change={change} t={t} locale={locale} depth={depth + 1} />
           {node.kind === 'array' && <Button type="button" size="icon" variant="ghost" aria-label={t('proxyRemoveItem')} title={t('proxyRemoveItem')}
             onClick={() => change(node.id, current => { current.children = current.children.filter(item => item.id !== child.id) })}><Trash size={16} /></Button>}
         </div>)}
@@ -283,7 +278,7 @@ export function createProxyManagementPage({ React, ui, icons, useTranslation, us
           <Button type="button" size="icon" variant="ghost" aria-label={t(node.kind === 'array' ? 'proxyAddItem' : 'proxyAddField')}
             title={t(node.kind === 'array' ? 'proxyAddItem' : 'proxyAddField')} onClick={() => {
               if (node.kind === 'object' && !adding) { setAdding(true); return }
-              if (add()) { setField(''); setAdding(false) } }}><Plus size={16} /></Button>
+              add(); setField(''); setAdding(false) }}><Plus size={16} /></Button>
         </div>
       </details>
     }
@@ -299,9 +294,9 @@ export function createProxyManagementPage({ React, ui, icons, useTranslation, us
     </div>
   }
 
-  function ConfigEditor({ source, section, value, initialTree, onClose, onSaved, t, locale }) {
+  function ConfigEditor({ source, section, value, onClose, onSaved, t, locale }) {
     const form = useId()
-    const [tree, setTree] = useState(() => initialTree)
+    const [tree, setTree] = useState(() => makeNode(value, section))
     const [pending, setPending] = useState(false)
     const [error, setError] = useState('')
     const initial = useRef(JSON.stringify(value))
@@ -311,10 +306,8 @@ export function createProxyManagementPage({ React, ui, icons, useTranslation, us
       if (pending) return
       setPending(true); setError('')
       try {
-        uid()
         const latest = await invoke(source, 'GET', 'config/' + section)
         if (JSON.stringify(latest.result) !== initial.current) { setError('proxyConflict'); return }
-        uid()
         await invoke(source, 'PUT', 'config/' + section, { body: nodeValue(tree) }); onSaved()
       } catch (error) { setError(operationError(error)) } finally { setPending(false) }
     }
@@ -322,7 +315,7 @@ export function createProxyManagementPage({ React, ui, icons, useTranslation, us
     return <Dialog open onOpenChange={open => { if (!open && !pending) onClose() }}>
       <DialogPanel side="right" mobile="fullscreen" title={title} icon={<Settings size={19} />} closeLabel={t('close')} closeDisabled={pending}
         footer={<Button type="submit" form={form} disabled={pending}>{t('gatewaySave')}</Button>}>
-        <form className="gateway-form" id={form} onSubmit={save}><TreeEditor node={tree} change={change} onRandomFailure={() => setError('proxyOperationFailed')} t={t} locale={locale} rootLabel={title} />
+        <form className="gateway-form" id={form} onSubmit={save}><TreeEditor node={tree} change={change} t={t} locale={locale} rootLabel={title} />
           {error && <StatusMessage kind="error">{t(error)}</StatusMessage>}</form>
       </DialogPanel>
     </Dialog>
@@ -331,19 +324,13 @@ export function createProxyManagementPage({ React, ui, icons, useTranslation, us
   function Configuration({ source, t, locale }) {
     const resource = useManagement(source, 'config')
     const [editing, setEditing] = useState(null)
-    const [randomError, setRandomError] = useState(false)
     const value = resource.state.value
-    function openEditor(section) {
-      try { setEditing({ section, tree: makeNode(value[section], section) }); setRandomError(false) }
-      catch { setRandomError(true) }
-    }
     return <div className="gateway-management-content"><ResourceStatus state={resource.state} t={t} />
-      {randomError && <StatusMessage kind="error">{t('proxyOperationFailed')}</StatusMessage>}
       {isObject(value) && <ul className="gateway-list" tabIndex={0}>{Object.keys(value).map(section => <GatewayRow key={section} item={{ name: sectionNames[section]?.[locale.startsWith('zh') ? 0 : 1] ?? section }} t={t}
-        onEdit={() => openEditor(section)}><span className="gateway-item-icon"><Settings size={19} /></span>
+        onEdit={() => setEditing(section)}><span className="gateway-item-icon"><Settings size={19} /></span>
         <div className="gateway-item-main"><div className="gateway-item-title"><strong>{sectionNames[section]?.[locale.startsWith('zh') ? 0 : 1] ?? section}</strong></div></div>
       </GatewayRow>)}</ul>}
-      {editing && <ConfigEditor key={editing.section} source={source} section={editing.section} value={value[editing.section]} initialTree={editing.tree} t={t} locale={locale}
+      {editing && <ConfigEditor key={editing} source={source} section={editing} value={value[editing]} t={t} locale={locale}
         onClose={() => setEditing(null)} onSaved={() => { setEditing(null); resource.refresh() }} />}
     </div>
   }

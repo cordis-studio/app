@@ -5,7 +5,7 @@ import { readFileViewPreference, saveFileViewPreference } from './file-view-pref
 import { createFileContextMenu } from './file-context-menu.jsx'
 import { checksumStream, FileChangedError, normalizeExpectedChecksum } from './file-checksum.js'
 import { displayPath, PathNavigationError, pathParts, resolvePath } from './path-navigation.js'
-import { copyText } from './clipboard-text.js'
+import { trustedPreviewHref } from './preview-href.js'
 import './browser.css'
 
 const taskTypeLabels = {
@@ -21,25 +21,6 @@ const taskTypeLabels = {
   'downloads.fetch': '下载文件',
   'external-storage.import': '保存 WebDAV 文件',
   'external-storage.backup': '定时备份',
-}
-
-const hostImagePreviewLimit = 16 * 1024 * 1024
-
-function hasImageSignature(bytes, mime) {
-  const match = (at, values) => values.every((value, index) => bytes[at + index] === value)
-  const ascii = (at, value) => match(at, Array.from(value, char => char.charCodeAt(0)))
-  if (!(bytes instanceof Uint8Array) || bytes.length < 12) return false
-  if (mime === 'image/jpeg') return match(0, [0xff, 0xd8, 0xff])
-  if (mime === 'image/png') return match(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-  if (mime === 'image/gif') return ascii(0, 'GIF87a') || ascii(0, 'GIF89a')
-  if (mime === 'image/webp') return ascii(0, 'RIFF') && ascii(8, 'WEBP')
-  if (mime === 'image/bmp') return ascii(0, 'BM')
-  if (mime === 'image/avif' && ascii(4, 'ftyp')) {
-    const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0)
-    if (length < 16 || length > Math.min(bytes.length, 512)) return false
-    for (let index = 8; index + 4 <= length; index += 4) if (ascii(index, 'avif') || ascii(index, 'avis')) return true
-  }
-  return false
 }
 
 const defaults = {
@@ -95,6 +76,9 @@ const defaults = {
   transferUnavailable: '无法完成文件操作。',
   transferPartial: '部分条目已处理，其余条目未能处理。',
   transferQuota: '剩余存储空间不足。',
+  transferOutcomeUncertain: '复制结果尚未确认，请刷新目标目录核对后再操作。',
+  transferPublishedCleanupUnconfirmed: '文件已复制，但临时文件清理状态未确认。',
+  transferCleanupUnconfirmed: '复制未完成，临时文件清理状态未确认。',
   rename: '重命名',
   delete: '删除',
   confirmDelete: '确认删除',
@@ -215,7 +199,6 @@ const sortFields = new Set(['name', 'size', 'updatedAt'])
 const defaultSort = { by: 'name', direction: 'ascending' }
 const folderMenuId = 'folder-actions'
 const nativeFileDrag = 'Files'
-const crossLocationFileLimit = 16 * 1024 * 1024
 const activeStatuses = new Set(['queued', 'running', 'cancelling'])
 const taskFileId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const tasksPath = '#/app/plugins/tasks'
@@ -362,17 +345,6 @@ function byteText(value) {
 function progressText(progress) {
   if (!Number.isFinite(progress?.completed)) return '—'
   return Number.isFinite(progress.total) ? `${progress.completed} / ${progress.total}` : String(progress.completed)
-}
-
-function downloadToBrowser(blob, name) {
-  const href = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = href
-  link.download = name
-  document.body.append(link)
-  link.click()
-  link.remove()
-  setTimeout(() => URL.revokeObjectURL(href), 1000)
 }
 
 function StorageSearch({ React, Button, icons, label, clearLabel, query, onChange, onEnter }) {
@@ -532,13 +504,10 @@ export function createFilePathBar({ React, ui, icons = {}, useTranslation }) {
     }
 
     async function copy() {
-      const path = displayPath(trail, { escapeNames })
       try {
-        await copyText(path)
+        await navigator.clipboard.writeText(displayPath(trail, { escapeNames }))
         setNotice('pathCopied')
       } catch {
-        setValue(path)
-        setError(null)
         setNotice('pathCopyFailed')
       }
     }
@@ -584,10 +553,7 @@ export function createFilePathBar({ React, ui, icons = {}, useTranslation }) {
         {notice && <span className="storage-path-feedback" role="status">{labels[notice]}</span>}
       </div>
       <FileContextMenu label={labels.pathActions} active={disabled ? null : menu} compact={compact}
-        onOpenChange={open => { if (!open) setMenu(null) }} onRestoreFocus={() => {
-          if (!input.current) return false
-          input.current.focus(); input.current.select(); return true
-        }}>
+        onOpenChange={open => { if (!open) setMenu(null) }}>
         {rememberFocus => <>
           <Button type="button" variant="ghost" onClick={edit}>{Pencil && <Pencil aria-hidden="true" />}{labels.editPath}</Button>
           <Button type="button" variant="ghost" onClick={() => { rememberFocus(); setMenu(null); void copy() }}>
@@ -600,8 +566,11 @@ export function createFilePathBar({ React, ui, icons = {}, useTranslation }) {
   }
 }
 
-export function createFilePage({ React, ui, icons = {}, useSession, requestPlugin, labels: overrides, useTranslation, useRevalidatedResource, MediaPreview, canPreviewImage = () => false, imageMime = () => null }) {
-  const { useCallback, useEffect, useId, useRef, useState } = React
+export function createFilePage({ React, ui, icons = {}, useSession, requestPlugin, labels: overrides, useTranslation, useRevalidatedResource, MediaPreview, canPreviewImage = () => false }) {
+  const { useCallback, useEffect, useId, useMemo, useRef, useState } = React
+  // Only adapters created by this host-owned FilePage receive the narrowly
+  // scoped, read-only gallery presentation for users without file access.
+  const scopedGalleryAdapters = new WeakSet()
   const {
     Button, ConfirmAction, Dialog, DialogContent, DialogPanel, DialogTitle, DialogTrigger,
     ResourceTable, SchemaForm, StoragePicker, Popover, PopoverContent, PopoverTrigger, PageProgress,
@@ -692,28 +661,37 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     </span>
   }
 
-  function RemoteImagePreview({ file, adapter, labels, principal, onStale, sourceSignal, imageProps, onPreviewError }) {
+  function RemoteImagePreview({ file, adapter, labels, principal, onStale, sourceSignal, imageProps, onPreviewError, allowGallery = false }) {
     const [image, setImage] = useState(null)
     const [failed, setFailed] = useState(false)
     useEffect(() => {
       const controller = new AbortController(); let url
-      const abortSource = () => controller.abort()
+      const abortSource = () => { controller.abort(); setImage(null) }
       if (sourceSignal?.aborted) controller.abort()
       else sourceSignal?.addEventListener('abort', abortSource, { once: true })
       setImage(null); setFailed(false)
-      adapter.preview(file, controller.signal).then(blob => {
-        if (controller.signal.aborted) return
-        url = URL.createObjectURL(blob)
-        setImage({ url, principal })
-      }).catch(error => {
+      const failure = error => {
         if (!controller.signal.aborted) {
           setFailed(true)
           onPreviewError?.()
           if ([401, 403, 404, 409].includes(error?.status)) onStale?.(error)
         }
-      })
+      }
+      try {
+        const href = adapter.previewHref?.(file)
+        if (href != null) {
+          const safe = trustedPreviewHref(href, window.location.origin, { allowGallery })
+          if (!controller.signal.aborted) setImage({ url: safe, principal })
+        } else if (typeof adapter.preview === 'function') {
+          adapter.preview(file, controller.signal).then(blob => {
+            if (controller.signal.aborted) return
+            url = URL.createObjectURL(blob)
+            setImage({ url, principal })
+          }).catch(failure)
+        } else failure(new Error('preview_unavailable'))
+      } catch (error) { failure(error) }
       return () => { sourceSignal?.removeEventListener('abort', abortSource); controller.abort(); if (url) URL.revokeObjectURL(url) }
-    }, [file.id, principal, adapter.preview, sourceSignal])
+    }, [file.id, file.updatedAt, file.cacheVersion, principal, adapter.preview, adapter.previewHref, sourceSignal, allowGallery])
     if (failed) return <Feedback kind="error">{labels.unavailable}</Feedback>
     if (!image || image.principal !== principal) return <Feedback kind="info">{labels.loading}</Feedback>
     return <MediaPreview file={file} imageSrc={image.url} imageProps={imageProps} onError={() => { setFailed(true); onPreviewError?.() }} />
@@ -735,7 +713,8 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
   }
 
   function ImageViewer({ file, files, labels, principal, remoteAdapter, available, canDownload, sourceSignal, onStale,
-    onClose, onSelect, onDownload, onDetails, returnFocus, focusFallback, quick, cache, cachedDirectory, canLocalThumbnail, busy }) {
+    onClose, onSelect, onDownload, onDetails, returnFocus, focusFallback, quick, cache, cachedDirectory, canLocalThumbnail, busy,
+    allowGallery = false, renderGalleryThumbnail, previewNotice }) {
     const [viewport, setViewport] = useState(null)
     const gallery = useRef(null)
     const focusGallery = useRef(false)
@@ -823,9 +802,10 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
               <IconButton toolbar label={labels.close} icon={X} onClick={onClose} />
             </div>
           </header>}
+        {previewNotice && <div className="storage-image-preview-notice" role="status">{previewNotice}</div>}
         <div className="storage-image-viewer-viewport" ref={setViewport} aria-busy={!failed && !natural || undefined}>
-          {failed ? <Feedback kind="info">{canDownload ? labels.imageDownloadAvailable : labels.imageUnavailable}</Feedback> : available && remoteAdapter ?
-            <RemoteImagePreview key={file.id} {...{ file, labels, principal, sourceSignal, onStale, imageProps }} adapter={remoteAdapter} onPreviewError={() => update(() => ({ failed: true }))} /> :
+        {failed ? <Feedback kind="info">{canDownload ? labels.imageDownloadAvailable : labels.imageUnavailable}</Feedback> : available && remoteAdapter ?
+          <RemoteImagePreview key={file.id} {...{ file, labels, principal, sourceSignal, onStale, imageProps, allowGallery }} adapter={remoteAdapter} onPreviewError={() => update(() => ({ failed: true }))} /> :
             available && MediaPreview ? <MediaPreview key={file.id} file={file} imageProps={imageProps} onError={() => update(() => ({ failed: true }))} /> : null}
         </div>
         {!quick && <div className="storage-image-gallery" role="group" aria-label={labels.imageGallery}>
@@ -835,7 +815,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
               const { icon, tone } = getFileIcon(item.name, item.kind), Icon = icons[icon] ?? File
               return <button key={item.id} type="button" className="storage-image-gallery-item" aria-label={item.name}
                 aria-pressed={item.id === file.id} tabIndex={item.id === file.id ? 0 : -1} title={item.name} onClick={() => onSelect(item)}>
-                {remoteAdapter && item.capabilities?.thumbnail ? <RemoteThumbnail file={item} {...{ principal, cache, sourceSignal, onStale, cachedDirectory, Icon, tone }} adapter={remoteAdapter} /> :
+                {renderGalleryThumbnail ? renderGalleryThumbnail(item) : remoteAdapter && item.capabilities?.thumbnail ? <RemoteThumbnail file={item} {...{ principal, cache, sourceSignal, onStale, cachedDirectory, Icon, tone }} adapter={remoteAdapter} /> :
                   canLocalThumbnail(item) ? <LocalGalleryThumbnail file={item} Icon={Icon} /> :
                     Icon && <Icon aria-hidden="true" />}
               </button>
@@ -1297,7 +1277,8 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
 
     async function copy() {
       try {
-        await copyText(result.digest)
+        if (!navigator.clipboard?.writeText) throw new Error('unavailable')
+        await navigator.clipboard.writeText(result.digest)
         setCopied(true)
       } catch {
         setCopied(false)
@@ -1345,16 +1326,20 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     const [layout, setLayout] = useState(() => ['grid', 'list'].includes(params.get('view')) ? params.get('view') : readFileViewPreference())
     const [sort, setSort] = useState(() => {
       const by = params.get('sort'), direction = params.get('order')
-      return { by: sortFields.has(by) ? by : 'updatedAt',
-        direction: ['ascending', 'descending'].includes(direction) ? direction : 'descending' }
+      const fallback = special.kind === 'gallery' ? initialFileSort() : { by: 'updatedAt', direction: 'descending' }
+      return { by: sortFields.has(by) ? by : fallback.by,
+        direction: ['ascending', 'descending'].includes(direction) ? direction : fallback.direction }
     })
     const [iconSize, setIconSize] = useState(() => iconSizes.has(params.get('size')) ? params.get('size') : initialFileIconSize())
     const [search, setSearch] = useState('')
     const [openMenu, setOpenMenu] = useState(null)
     const [selectionMode, setSelectionMode] = useState(false)
+    const [imageView, setImageView] = useState(null), [fileInfo, setFileInfo] = useState(null)
     const [standaloneCompact, setStandaloneCompact] = useState(() => globalThis.matchMedia?.(compactQuery).matches ?? false)
-    const canvas = useRef(null), folderActions = useRef(null)
-    const folderKey = JSON.stringify([special.kind, principal.id])
+    const canvas = useRef(null), folderActions = useRef(null), previewReturn = useRef(null)
+    const previewHref = useRef(special.previewHref); previewHref.current = special.previewHref
+    const galleryAdapter = useMemo(() => ({ previewHref: file => previewHref.current?.(file) }), [])
+    const folderKey = JSON.stringify([special.kind, principal.id, special.folderKey ?? null])
     const emptyList = useCallback(async () => [], [])
 
     function updateFilters(values) {
@@ -1393,6 +1378,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     useEffect(() => {
       if (special.phase !== 'ready' || special.hasItemActions === false) setOpenMenu(null)
     }, [special.phase, special.hasItemActions])
+    useEffect(() => { setImageView(null); setFileInfo(null); special.onPreviewStateChange?.(null) }, [folderKey])
 
     function changeLayout(view) {
       setOpenMenu(null); setLayout(view); saveFileViewPreference(view); updateFilters({ view })
@@ -1414,6 +1400,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     const rows = (special.phase === 'ready' ? special.entries ?? [] : []).filter(entry =>
       (special.kind === 'trash' || showHiddenFiles || !entry.hidden) && entry.name.toLocaleLowerCase().includes(query))
       .sort((a, b) => {
+        if (special.kind === 'gallery') return fileOrder(a, b, sort.by, sort.direction)
         const first = sort.by === 'updatedAt' ? Date.parse(a.updatedAt) : sort.by === 'size' ? a.size : null
         const second = sort.by === 'updatedAt' ? Date.parse(b.updatedAt) : sort.by === 'size' ? b.size : null
         if (sort.by !== 'name') {
@@ -1440,34 +1427,43 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
       resolveTarget: menuTarget,
       onOpen: setOpenMenu,
     })
+    function closeImage() { setImageView(null); special.onPreviewStateChange?.(null) }
+    function openItem(file, mode = 'gallery') {
+      if (special.kind === 'gallery' && file.kind === 'file' && typeof special.previewHref === 'function') {
+        previewReturn.current = canvas.current?.ownerDocument.activeElement
+        setImageView({ file, mode }); special.onPreviewStateChange?.(file)
+      } else if (mode !== 'quick') special.onOpen?.(file)
+    }
     const interactions = useFileInteractions({
       rows, folderKey, clipboard, scope: `user/${encodeURIComponent(principal.id)}`, compact: isCompact, selectionMode,
       busy: special.busy || special.phase !== 'ready', canCopy: () => false, canMove: () => false,
-      onOpen: special.onOpen, onPreview: special.onOpen,
+      onOpen: file => openItem(file), onPreview: file => openItem(file, 'quick'), openOnTouch: special.openOnTouch,
     })
     function fileName(file) {
       const { icon, tone } = getFileIcon(file.name, file.kind)
       const Icon = icons[icon] ?? (file.kind === 'directory' ? Folder : File)
       const { 'aria-selected': selected, ...entryProps } = interactions.entryProps(file)
       return <Button {...entryProps} type="button" className="storage-file-name" variant="ghost"
-        aria-pressed={selected} aria-label={file.name} aria-description={file.origin} title={file.origin || file.name}
+        data-gallery-virtual={file.galleryVirtual || undefined} aria-pressed={selected} aria-label={file.name}
+        aria-description={special.describeEntry?.(file) ?? file.origin} title={special.describeEntry?.(file) ?? file.origin ?? file.name}
         data-storage-entry={special.hasItemActions === false ? undefined : file.id}
         aria-keyshortcuts={special.hasItemActions === false ? undefined : 'Shift+F10'} disabled={special.busy}>
-        {Icon && <Icon data-file-tone={tone} aria-hidden="true" />}<span>{file.name}</span>
+        {special.renderIcon?.(file, layout) ?? (Icon && <Icon data-file-tone={tone} aria-hidden="true" />)}
+        {special.renderBadge?.(file, layout)}<span>{file.name}</span>
       </Button>
     }
     const menuFile = openMenu && rows.find(file => file.id === openMenu.id)
     const selected = rows.filter(file => interactions.selected.has(file.id))
     const columns = [
       { id: 'name', header: labels.name, render: fileName },
-      { id: 'origin', header: labels.breadcrumb, render: file => file.origin },
+      ...(special.kind === 'gallery' ? [] : [{ id: 'origin', header: labels.breadcrumb, render: file => file.origin }]),
       { id: 'size', header: labels.size, render: file => file.kind === 'directory' ? '—' : byteText(file.size) },
       { id: 'updatedAt', header: special.timeLabel, render: file =>
         <time dateTime={file.updatedAt ?? undefined}>{dateText(file.updatedAt)}</time> },
     ]
     const mutation = { busy: special.busy }
     const toolbar = <div className="storage-toolbar">
-      <FilePathBar {...{ labels }} trail={emptyTrail} list={emptyList} onChange={() => {}} compact={isCompact}
+      <FilePathBar {...{ labels }} trail={special.trail ?? emptyTrail} list={special.list ?? emptyList} onChange={special.onTrailChange ?? (() => {})} compact={isCompact}
         hostLocation rootLabel={special.rootLabel} onMenuOpen={() => setOpenMenu(null)} />
       <div className="storage-tool-group">
         <div className="storage-views">
@@ -1484,6 +1480,8 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
           close={() => setMenu(folderMenuId, false)} create={() => {}} upload={() => {}} />
         {special.toolbarActions?.map(({ id, label, icon, disabled, onClick, buttonRef }) =>
           <IconButton key={id} toolbar {...{ label, icon, disabled, onClick }} ref={buttonRef} />)}
+        {special.toolbarStatus && <span className="media-cache-status" role="status" title={special.toolbarStatus.detail}
+          aria-label={special.toolbarStatus.detail}>{special.toolbarStatus.label}</span>}
         <SearchAction labels={{ ...labels, searchFiles: special.searchLabel ?? labels.searchFiles }} query={search} onChange={setSearch} />
       </div>
     </div>
@@ -1500,14 +1498,14 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
         {special.phase !== 'ready' && <Feedback kind={special.phase === 'loading' ? 'info' : 'error'}>
           {special.phase === 'loading' ? labels.loading : special.errorLabel ?? labels.unavailable}
         </Feedback>}
-        {special.phase === 'ready' && rows.length === 0 && <EmptyState {...{ React }} Icon={special.kind === 'trash' ? Trash2 : Clock3}
+        {special.phase === 'ready' && !special.pending && rows.length === 0 && <EmptyState {...{ React }} Icon={special.kind === 'trash' ? Trash2 : special.kind === 'gallery' ? FolderOpen : Clock3}
           title={query ? special.noMatches ?? labels.noMatches : special.emptyTitle} hint={!query ? special.emptyHint : null} />}
         <FileCollection {...{ rows, columns, layout, iconSize }} gridLabel={labels.gridView} renderEntry={fileName} />
         {menuFile && <FileContextMenu label={`${labels.more} · ${menuFile.name}`} active={openMenu} compact={isCompact}
           onOpenChange={open => setMenu(menuFile.id, open, openMenu.source)}>
           {restoreFocus => <>
             {special.onOpen && <MenuCommand icon={FolderOpen} onClick={() => {
-              restoreFocus(); setOpenMenu(null); void special.onOpen(menuFile)
+              restoreFocus(); setOpenMenu(null); openItem(menuFile)
             }}>{labels.open}</MenuCommand>}
             {special.onDownload && menuFile.kind === 'file' && <MenuCommand icon={Download} onClick={() => {
               restoreFocus(); setOpenMenu(null); void special.onDownload(menuFile)
@@ -1516,6 +1514,22 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
           </>}
         </FileContextMenu>}
       </section>
+      {imageView && <ImageViewer key={folderKey} file={imageView.file} files={rows.filter(item => item.kind === 'file')}
+        labels={{ ...labels, imageUnavailable: special.previewUnavailableLabel ?? labels.imageUnavailable }} principal={principal}
+        remoteAdapter={galleryAdapter} available={special.canPreview?.(imageView.file) === true}
+        canDownload={special.canDownload?.(imageView.file) === true} onDownload={file => special.onDownload?.(file)}
+        quick={imageView.mode === 'quick'} busy={false} allowGallery renderGalleryThumbnail={special.renderThumbnail}
+        previewNotice={special.previewNotice?.(imageView.file)}
+        canLocalThumbnail={() => false} returnFocus={previewReturn} focusFallback={canvas}
+        onClose={closeImage} onSelect={file => { setImageView({ file, mode: 'gallery' }); special.onPreviewStateChange?.(file) }}
+        onDetails={file => { closeImage(); setFileInfo(file) }} />}
+      {fileInfo && DialogPanel && <Dialog open onOpenChange={open => { if (!open) setFileInfo(null) }}>
+        <DialogPanel title={labels.fileDetails} icon={File && <File aria-hidden="true" />} closeLabel={labels.close}>
+          <dl className="storage-file-details"><dt>{labels.name}</dt><dd>{fileInfo.name}</dd>
+            <dt>{labels.type}</dt><dd>{labels.fileType}</dd><dt>{labels.size}</dt><dd>{byteText(fileInfo.size)}</dd>
+            <dt>{labels.updatedAt}</dt><dd>{dateText(fileInfo.updatedAt)}</dd></dl>
+        </DialogPanel>
+      </Dialog>}
       {(selectionMode || selected.length > 1) && <div className="storage-file-selection" role="group" aria-label={labels.selectFiles}>
         <span role="status">{labels.selectedFiles.replace('{count}', String(selected.length))}</span>
         {special.renderSelectionActions?.(selected, () => { interactions.clearSelection(); setSelectionMode(false) })}
@@ -1566,6 +1580,10 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     const imageEpoch = useRef(0)
     const [cacheAttempt, setCacheAttempt] = useState(0)
     const parentId = trail.at(-1)?.id
+    const pagingKey = JSON.stringify([locationId ?? null, parentId ?? null])
+    const [pageState, setPageState] = useState({ key: null, cursor: 0, history: [] })
+    const currentPage = remoteAdapter?.paged && pageState.key === pagingKey ? pageState.cursor : 0
+    const pageHistory = pageState.key === pagingKey ? pageState.history : []
     function updateFilters(values) {
       if (!navigation) return
       const url = new URL(window.location.href)
@@ -1593,57 +1611,37 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
       if (!iconSizes.has(params.get('size'))) missing.size = iconSize
       if (Object.keys(missing).length) updateFilters(missing)
     }, [navigation?.pathname, navigation?.search])
-    const listFolder = useCallback(async (folder, signal) => {
-      if (remoteAdapter) return remoteAdapter.list(folder, signal)
+    const listFolder = useCallback(async (folder, signal, cursor) => {
+      if (remoteAdapter) return remoteAdapter.list(folder, signal, cursor)
       if (locationId) {
         const listing = await requestPlugin('host-files', 'listing', { parameters: { location: locationId, parentId: folder }, signal })
         return { ...listing, entries: asList(listing.entries) }
       }
       return { entries: asList(await requestPlugin('storage', `${scope}/entries`, { parameters: { parentId: folder }, signal })) }
     }, [locationId, scope, remoteAdapter?.list])
-    const listPath = useCallback(async (folder, signal) => (await listFolder(folder, signal)).entries, [listFolder])
-    const readHostImage = useCallback(async (file, signal) => {
-      const mime = imageMime(file), expected = file.size
-      if (!locationId || !mime || !Number.isSafeInteger(expected) || expected <= 0 || expected > hostImagePreviewLimit) throw new Error('invalid_image')
-      const response = await requestPlugin('host-files', 'download', { parameters: { location: locationId, id: file.id }, raw: true, signal })
-      const length = response.headers.get('content-length')
-      if (!/^\d+$/.test(length ?? '') || Number(length) !== expected || !response.body) {
-        await response.body?.cancel().catch(() => {})
-        throw new Error('invalid_image')
+    const listPath = useCallback(async (folder, signal, name) => {
+      let cursor = 0
+      for (;;) {
+        const page = await listFolder(folder, signal, remoteAdapter?.paged ? cursor : undefined)
+        if (!remoteAdapter?.paged || name === undefined) return page.entries
+        const matches = page.entries.filter(item => item.kind === 'directory' && item.name === name)
+        if (matches.length || page.nextCursor === undefined) return matches
+        if (!Number.isSafeInteger(page.nextCursor) || page.nextCursor <= cursor) throw new Error('invalid_directory_cursor')
+        cursor = page.nextCursor
       }
-      const reader = response.body.getReader(), chunks = []
-      let received = 0, completed = false
-      try {
-        for (;;) {
-          signal.throwIfAborted()
-          const { done, value } = await reader.read()
-          if (done) break
-          received += value.byteLength
-          if (received > expected || received > hostImagePreviewLimit) throw new Error('invalid_image')
-          chunks.push(value)
-        }
-        signal.throwIfAborted()
-        if (received !== expected) throw new Error('invalid_image')
-        const bytes = new Uint8Array(received)
-        let offset = 0
-        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
-        if (!hasImageSignature(bytes, mime)) throw new Error('invalid_image')
-        completed = true
-        return new Blob([bytes], { type: mime })
-      } finally {
-        if (!completed) await reader.cancel().catch(() => {})
-        reader.releaseLock()
-      }
-    }, [locationId, requestPlugin, imageMime])
+    }, [listFolder, remoteAdapter?.paged])
+    const localPreviewHref = useCallback(file => '/v1/plugins/host-files/preview?' + new URLSearchParams({
+      id: file.id, ...(locationId && { location: locationId }),
+    }), [locationId])
     const fetchFiles = useCallback(async signal => {
       const listSignal = remoteAdapter ? AbortSignal.any([signal, sourceLease.current.signal]) : signal
-      const files = listFolder(parentId, listSignal)
+      const files = listFolder(parentId, listSignal, remoteAdapter?.paged ? currentPage : undefined)
       const quota = canReadQuota
         ? requestPlugin('storage', `${scope}/quota`, { signal }).catch(() => null)
         : null
-      const [{ entries: rows, capabilities, truncated, thumbnailCache }, capacity] = await Promise.all([files, quota])
-      return { rows, capabilities, capacity, truncated, thumbnailCache }
-    }, [scope, listFolder, parentId, canReadQuota, cacheAttempt, Boolean(remoteAdapter)])
+      const [{ entries: rows, capabilities, truncated, thumbnailCache, nextCursor }, capacity] = await Promise.all([files, quota])
+      return { rows, capabilities, capacity, truncated, thumbnailCache, nextCursor, pageCursor: currentPage }
+    }, [scope, listFolder, parentId, canReadQuota, cacheAttempt, Boolean(remoteAdapter), remoteAdapter?.paged, currentPage])
     const { state, refresh, isFetching } = useRevalidatedResource(fetchFiles, undefined, {
       keepLastValue: true, allowOffline: Boolean(remoteAdapter), cancelOnHidden: Boolean(remoteAdapter), trackFetching: Boolean(remoteAdapter),
       ...(remoteAdapter && { timeoutMs: 15_000, timeoutCode: 'upstream_unavailable', offlineCode: 'upstream_unavailable' }) })
@@ -1705,9 +1703,10 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     const fallback = cachedFolder?.key === folderKey && cachedFolder.principal === principal && cachedFolder.attempt === cacheAttempt ? cachedFolder.value : null
     const canUseFallback = state.phase === 'loading' || state.phase === 'unavailable' &&
       state.code === 'upstream_unavailable' && offlineConfirmed === cachedFolder
-    const listing = remoteAdapter ? state.phase === 'ready' ?
+    const rawListing = remoteAdapter ? state.phase === 'ready' ?
       (deniedNamespace && state.value?.thumbnailCache?.namespace === deniedNamespace ? null : state.value) :
       canUseFallback && fallback?.thumbnailCache?.namespace !== deniedNamespace ? fallback : null : state.value ?? null
+    const listing = remoteAdapter?.paged && rawListing?.pageCursor !== currentPage ? null : rawListing
     const cachedView = Boolean(remoteAdapter && state.phase !== 'ready' && listing)
     const filesReady = state.phase === 'ready' && Boolean(listing) || cachedView
     const cachedUnavailable = cachedView && state.phase === 'unavailable' && !isFetching
@@ -1807,7 +1806,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     function canCopy(file) {
       if (remoteAdapter) return false
       return !locationId || (file.kind === 'file' && itemCapabilities(file).download === true &&
-        Number.isSafeInteger(file.size) && file.size <= crossLocationFileLimit)
+        Number.isSafeInteger(file.size) && file.size >= 0)
     }
 
     function acceptsTransfer(operation, target) {
@@ -1823,7 +1822,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
       }
       if (!locationId && !sourceLocation) return canWrite
       return canUpload && operation.entries.every(file =>
-        file.kind === 'file' && Number.isSafeInteger(file.size) && file.size <= crossLocationFileLimit &&
+        file.kind === 'file' && Number.isSafeInteger(file.size) && file.size >= 0 &&
         (!sourceLocation || file.capabilities?.download === true)
       )
     }
@@ -1861,6 +1860,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
             completed += 1
           }
         } catch (error) {
+          if (['outcome_uncertain', 'published_cleanup_unconfirmed', 'cleanup_unconfirmed'].includes(error?.code)) throw error
           if (!completed) throw error
           if (operation.mode === 'move' && clipboard.getSnapshot() === operation) {
             clipboard.write({ ...operation, entries: operation.entries.slice(completed) })
@@ -1876,18 +1876,9 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     }
 
     async function copyAcrossLocations(file, sourceLocation, destinationLocation, targetId, signal) {
-      const response = sourceLocation
-        ? await requestPlugin('host-files', 'download', { raw: true, parameters: { location: sourceLocation, id: file.id }, signal })
-        : await requestPlugin('storage', `${scope}/entries/${file.id}/content`, { raw: true, signal })
-      const size = response.headers.get('Content-Length')
-      if (size === null || Number(size) !== file.size || file.size > crossLocationFileLimit) {
-        await response.body?.cancel()
-        throw Object.assign(new Error(), { code: 'conflict' })
-      }
-      const body = await response.blob()
-      await requestPlugin(destinationLocation ? 'host-files' : 'storage', destinationLocation ? 'upload' : `${scope}/files`, {
-        method: 'POST', parameters: { name: file.name, parentId: targetId ?? undefined, location: destinationLocation ?? undefined },
-        body, headers: { 'Content-Type': 'application/octet-stream', 'X-Upload-Size': String(body.size) }, signal,
+      await requestPlugin('host-files', 'copy', {
+        method: 'POST', input: { source: { location: sourceLocation, id: file.id },
+          destination: { location: destinationLocation, parentId: targetId, name: file.name }, size: file.size }, signal,
       })
     }
 
@@ -2031,16 +2022,22 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
         link.remove()
         return true
       }
-      return mutation.run('download', async signal => {
-        const response = locationId
-          ? await requestPlugin('host-files', 'download', { parameters: { location: locationId, id: file.id }, raw: true, signal })
-          : await requestPlugin('storage', `${scope}/entries/${file.id}/content`, { raw: true, signal })
-        const blob = await response.blob()
-        if (!signal.aborted) {
-          downloadToBrowser(blob, file.name)
-          onVisitFile?.(trail, file)
-        }
-      })
+      if (locationId) {
+        if (!itemCapabilities(file).download) return false
+        const query = new URLSearchParams({ location: locationId, id: file.id })
+        const link = document.createElement('a')
+        link.href = '/v1/plugins/host-files/download?' + query
+        link.setAttribute('download', '')
+        link.referrerPolicy = 'no-referrer'
+        document.body.append(link)
+        link.click()
+        link.remove()
+        onVisitFile?.(trail, file)
+        return true
+      }
+      const started = downloadOriginal(file)
+      if (started) onVisitFile?.(trail, file)
+      return started
     }
 
     function downloadOriginal(file) {
@@ -2049,6 +2046,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
       const link = document.createElement('a')
       link.href = `/v1/plugins/storage/${scope}/entries/${encodeURIComponent(file.id)}/content`
       link.setAttribute('download', file.name)
+      link.referrerPolicy = 'no-referrer'
       document.body.append(link)
       link.click()
       link.remove()
@@ -2093,9 +2091,9 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     }
 
     function imageAvailable(file) {
-      return Boolean(MediaPreview && (remoteAdapter ? itemCapabilities(file).preview === true && remoteAdapter.preview : locationId ?
+      return Boolean(MediaPreview && (remoteAdapter ? itemCapabilities(file).preview === true && (remoteAdapter.previewHref || remoteAdapter.preview) : locationId ?
         itemCapabilities(file).download === true && canPreviewImage(file) && Number.isSafeInteger(file.size) &&
-          file.size > 0 && file.size <= hostImagePreviewLimit : ownerId === principal.id && canPreviewImage(file)))
+          file.size > 0 : ownerId === principal.id && canPreviewImage(file)))
     }
 
     function showImage(file, opener, mode = 'gallery') {
@@ -2185,7 +2183,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
       if (!target.locationId && !permission(principal, 'storage:write')) return
       if (mode === 'move' && (sourceParent === target.parentId || current.entries.some(file => file.id === target.parentId))) return
       if (mode === 'copy' && (target.locationId || sourceLocation) && !current.entries.every(file =>
-        file.kind === 'file' && Number.isSafeInteger(file.size) && file.size <= crossLocationFileLimit &&
+        file.kind === 'file' && Number.isSafeInteger(file.size) && file.size >= 0 &&
         (!sourceLocation || file.capabilities?.download === true))) return
       return mode === current.mode ? current : { ...current, mode }
     }
@@ -2341,9 +2339,8 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
         />}
         {imageView && <ImageViewer key={folderKey} file={imageView.file} files={(listing?.rows ?? []).filter(item =>
           (showHiddenFiles || !item.name.startsWith('.')) && isImage(item)).sort((first, second) => fileOrder(first, second, sort.by, sort.direction))}
-          {...{ labels, principal }} remoteAdapter={remoteAdapter ?? (locationId ? { preview: readHostImage } : undefined)}
-          available={imageAvailable(imageView.file)} canDownload={itemCapabilities(imageView.file).download === true &&
-            (!locationId || Boolean(remoteAdapter) || Number.isSafeInteger(imageView.file.size) && imageView.file.size <= hostImagePreviewLimit)}
+          {...{ labels, principal }} remoteAdapter={remoteAdapter ?? { previewHref: localPreviewHref }}
+          available={imageAvailable(imageView.file)} canDownload={itemCapabilities(imageView.file).download === true}
           sourceSignal={sourceLease.current.signal} onStale={error => { setImageNotice(true); rejectRemoteSnapshot(error) }} quick={imageView.mode === 'quick'}
           cache={listing?.thumbnailCache} cachedDirectory={cachedView} busy={mutation.busy}
           canLocalThumbnail={item => !locationId && ownerId === principal.id && canPreviewImage(item) &&
@@ -2414,6 +2411,16 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
           </Feedback>}
           {filesReady && listing?.truncated && remoteAdapter?.truncatedLabel &&
             <Feedback kind="info">{remoteAdapter.truncatedLabel}</Feedback>}
+          {filesReady && remoteAdapter?.paged && (pageHistory.length > 0 || listing?.nextCursor !== undefined) &&
+            <nav aria-label={remoteAdapter.pageLabels.navigation} className="storage-page-navigation">
+              <span>{remoteAdapter.pageLabels.scope}</span>
+              <Button type="button" variant="outline" disabled={!pageHistory.length || isFetching} onClick={() => {
+                setPageState({ key: pagingKey, cursor: pageHistory.at(-1), history: pageHistory.slice(0, -1) })
+              }}>{remoteAdapter.pageLabels.previous}</Button>
+              <Button type="button" variant="outline" disabled={listing?.nextCursor === undefined || isFetching} onClick={() => {
+                setPageState({ key: pagingKey, cursor: listing.nextCursor, history: [...pageHistory, currentPage] })
+              }}>{remoteAdapter.pageLabels.next}</Button>
+            </nav>}
           {cacheNotice && <Feedback kind={cacheNotice.ok ? 'info' : 'error'}>
             {cacheNotice.ok ? labels.thumbnailCacheCleared : labels.unavailable}</Feedback>}
           {filesReady && rows.length === 0 && <EmptyState {...{ React }} Icon={FolderOpen}
@@ -2450,19 +2457,23 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
           })[mutation.error.error] ?? labels.transferUnavailable : mutation.error.key === 'transfer' ? ({
             conflict: labels.transferConflict, quota_exceeded: labels.transferQuota,
             transfer_limit_exceeded: labels.transferLimit, transfer_partial: labels.transferPartial,
+            insufficient_space: labels.transferQuota, outcome_uncertain: labels.transferOutcomeUncertain,
+            published_cleanup_unconfirmed: labels.transferPublishedCleanupUnconfirmed,
+            cleanup_unconfirmed: labels.transferCleanupUnconfirmed,
           })[mutation.error.error] ?? labels.transferUnavailable : messageFor(labels, mutation.error.error)}</Feedback>}
       </div>
     )
   }
 
-  return function FilePage({ location, ownerId, initialTrail, renderToolbar, onReturnHome, onFolderNavigate, onHomeChanged, compact, clipboard,
+  function FilePage({ location, ownerId, initialTrail, renderToolbar, onReturnHome, onFolderNavigate, onHomeChanged, compact, clipboard,
     onVisitFolder, onVisitFile, initialPreviewId, showHiddenFiles, setShowHiddenFiles, pinnedIds, onTogglePinned, fileDropBridge,
     fileMenuContributions, onScheduleBackup, remoteAdapter, saveToFiles, specialAdapter, toolbarAction, toolbarActions }) {
     const [pageClipboard] = useState(createFileClipboard)
     const [pageShowHidden, setPageShowHidden] = useState(false)
     const labels = useLabels(useTranslation, overrides)
     const { principal, checked } = useSession()
-    if (principal?.kind !== 'user' || !permission(principal, 'storage:read', location ? principal.id : ownerId ?? principal.id)) {
+    const scopedGallery = specialAdapter && scopedGalleryAdapters.has(specialAdapter)
+    if (principal?.kind !== 'user' || !scopedGallery && !permission(principal, 'storage:read', location ? principal.id : ownerId ?? principal.id)) {
       return <Feedback kind="info">{checked ? labels.unavailable : labels.loading}</Feedback>
     }
     if (specialAdapter) return <SpecialFileBrowser key={JSON.stringify([principal.id, specialAdapter.kind])}
@@ -2476,6 +2487,13 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
       showHiddenFiles={showHiddenFiles ?? pageShowHidden} setShowHiddenFiles={setShowHiddenFiles ?? setPageShowHidden}
       clipboard={clipboard ?? pageClipboard} />
   }
+  FilePage.createReadOnlyGalleryAdapter = value => {
+    if (!value || value.kind !== 'gallery' || typeof value.onOpen !== 'function') throw new TypeError('invalid_gallery_adapter')
+    const adapter = Object.freeze({ ...value, kind: 'gallery' })
+    scopedGalleryAdapters.add(adapter)
+    return adapter
+  }
+  return FilePage
 }
 
 export function createTasksPage({ React, ui, icons = {}, useSession, requestPlugin, labels: overrides, useTranslation, useRevalidatedResource }) {
@@ -2600,7 +2618,7 @@ export function createTasksPage({ React, ui, icons = {}, useSession, requestPlug
       url.search = ''
       url.hash = taskHash(selected)
       try {
-        await copyText(url.href)
+        await navigator.clipboard.writeText(url.href)
         setCopyStatus({ id: selected, copied: true })
       } catch {
         setCopyStatus({ id: selected, copied: false })

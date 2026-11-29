@@ -4,7 +4,7 @@ import { authorize, ServiceError } from './access.js'
 import { isObjectId } from './local-storage-driver.js'
 
 export const maxObjectBytes = 2 * 1024 * 1024
-const maxChanges = 8192
+const removalBatchLimit = 8192
 const globalTransactionLimit = 128
 const ownerTransactionLimit = 8
 const transactionIdleTime = 30 * 60 * 1000
@@ -30,7 +30,7 @@ function sizeOf(data) {
 }
 
 function removeIds(remove) {
-  if (!Array.isArray(remove) || remove.length > maxChanges) throw new ServiceError('invalid_input')
+  if (!Array.isArray(remove) || remove.length > removalBatchLimit) throw new ServiceError('invalid_input')
   const ids = new Set()
   for (const id of remove) {
     requireId(id)
@@ -112,7 +112,9 @@ export function createObjectOperations({
     }
     if (owned >= ownerTransactionLimit) throw new ServiceError('quota_exceeded')
     const token = randomBytes(32).toString('hex')
-    transactions.set(token, { token, scope, owner, touchedAt: performance.now(), bytes: 0, staged: new Map() })
+    transactions.set(token, {
+      token, scope, owner, touchedAt: performance.now(), bytes: 0, staged: new Map(), removals: new Set(),
+    })
     return token
   }
 
@@ -121,10 +123,9 @@ export function createObjectOperations({
     const record = requireTransaction(transaction, scope, owner)
     requireId(id)
     const size = sizeOf(data)
-    if (record.staged.has(id) || readObjects().has(objectKey(scope, owner, id))) {
+    if (record.staged.has(id) || record.removals.has(id) || readObjects().has(objectKey(scope, owner, id))) {
       throw new ServiceError('conflict')
     }
-    if (record.staged.size >= maxChanges) throw new ServiceError('quota_exceeded')
     checkPartitionCapacity(scope, owner, size)
 
     const blobId = randomUUID()
@@ -140,6 +141,23 @@ export function createObjectOperations({
     record.touchedAt = performance.now()
   }
 
+  function stageRemovals(scope, owner, options) {
+    const { transaction, remove } = options ?? {}
+    const record = requireTransaction(transaction, scope, owner)
+    const removals = removeIds(remove)
+    if (!removals.size) throw new ServiceError('invalid_input')
+    for (const id of removals) {
+      if (record.staged.has(id)) throw new ServiceError('conflict')
+    }
+    const objects = readObjects()
+    for (const id of removals) {
+      // Existing objects already count against this owner's quota. Ignore
+      // missing IDs so callers cannot reserve arbitrary memory for removals.
+      if (objects.has(objectKey(scope, owner, id))) record.removals.add(id)
+    }
+    record.touchedAt = performance.now()
+  }
+
   async function commitTransaction(principal, scope, owner, options, signal, refreshPrincipal) {
     const { transaction, id, expected, data, remove = [] } = options ?? {}
     const record = requireTransaction(transaction, scope, owner)
@@ -147,6 +165,7 @@ export function createObjectOperations({
     if (expected !== null && !isObjectId(expected)) throw new ServiceError('invalid_input')
     const size = sizeOf(data)
     const removals = removeIds(remove)
+    for (const removed of record.removals) removals.add(removed)
     if (removals.size) authorize(principal, scope, 'storage:delete')
     if (removals.has(id)) throw new ServiceError('invalid_input')
     if (record.staged.has(id)) throw new ServiceError('conflict')
@@ -227,6 +246,9 @@ export function createObjectOperations({
       },
       stage(options) {
         return dispatch('storage:write', (scope, owner) => stageObject(scope, owner, options, active))
+      },
+      stageRemove(options) {
+        return dispatch('storage:delete', (scope, owner) => stageRemovals(scope, owner, options))
       },
       commit(options) {
         return dispatch('storage:write', (scope, owner) =>

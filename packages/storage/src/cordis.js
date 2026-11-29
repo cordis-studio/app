@@ -75,6 +75,9 @@ function registerStorage(ctx, storage, project) {
   methods.writeTree = async (caller, receipt, namespace, input) => storage.writeTree(
     await project(caller, receipt), namespace, { ...input, refreshPrincipal: () => project(caller, receipt) },
   )
+  methods.writeTreeStream = async (caller, receipt, namespace, input) => storage.writeTreeStream(
+    await project(caller, receipt), namespace, { ...input, refreshPrincipal: () => project(caller, receipt) },
+  )
   methods.replace = (caller, receipt, namespace, id, input) => upload(
     caller, receipt, input, (actor, verified) => storage.replace(actor, namespace, id, verified),
   )
@@ -126,7 +129,7 @@ function registerVault(ctx, storage, { namespace, getPrincipal } = {}, project) 
         ownerId, principal: await currentActor(), signal, refreshPrincipal: currentActor,
       })
       await openCurrent()
-      return Object.freeze(Object.fromEntries(['get', 'begin', 'stage', 'commit', 'abort'].map(name => [
+      return Object.freeze(Object.fromEntries(['get', 'begin', 'stage', 'stageRemove', 'commit', 'abort'].map(name => [
         name,
         async (...args) => (await openCurrent())[name](...args),
       ])))

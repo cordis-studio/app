@@ -18,6 +18,7 @@ import PluginManagementPage from './PluginManagementPage.jsx'
 import { WorkspaceBreadcrumbContext, WorkspaceBreadcrumbs } from './components/WorkspaceBreadcrumbs.jsx'
 import WorkspaceFileUploads from './components/WorkspaceFileUploads.jsx'
 import { ToolbarButton } from './components/ToolbarButton.jsx'
+import { WorkspaceSortableList } from './components/WorkspaceSortableList.jsx'
 import { DriveLocationAvatar, driveStatusLabel } from './components/DriveLocationAvatar.jsx'
 import { Notification } from './components/Notification.jsx'
 import InboxPage, { useInbox } from './components/Inbox.jsx'
@@ -26,7 +27,6 @@ import { CloudBackupEditor } from './components/CloudBackupEditor.jsx'
 import { CloudLocationDetail } from './components/CloudLocationDetail.jsx'
 import { CloudLocationTasks } from './components/CloudLocationTasks.jsx'
 import { initialLocale, localeStore, useTranslation } from './i18n.js'
-import { readHttpsCertificate } from './https-certificate.js'
 import { isStandalone, subscribeStandalone } from './install.js'
 import { useModuleListLayout } from './use-module-list-layout.js'
 import { WorkspaceNavigationContext, useWorkspaceNavigation } from './use-workspace-navigation.js'
@@ -62,7 +62,7 @@ const settingsEntries = [
   { id: 'workspace', href: '#settings/workspace', icon: PanelsTopLeft },
   { id: 'notifications', href: '#settings/notifications', icon: Bell },
 ]
-const standardShortcuts = [['图库', Image], ['音乐', Music], ['文档', FileText], ['视频', Film], ['下载', Download]]
+const standardShortcuts = [['音乐', Music], ['文档', FileText], ['视频', Film], ['下载', Download]]
 
 function UnreadInboxIcon(props) {
   return <span className="inbox-nav-glyph" data-unread="" aria-hidden="true"><Mail {...props} /></span>
@@ -77,7 +77,7 @@ function PageHeading({ label, icon: Icon, as: Title = 'h1' }) {
   )
 }
 
-function WorkspaceListEntry({ entry, onNavigate, fileDropBridge, onRecentDrop }) {
+function WorkspaceListEntry({ entry, onNavigate, fileDropBridge, onRecentDrop, sortHintId }) {
   const { href, label, icon: Icon, active, dropTarget, displayLabel = label, provider, tooltip, accessibleLabel } = entry
   const { t } = useTranslation()
   const [connection, setConnection] = useState(null)
@@ -102,7 +102,8 @@ function WorkspaceListEntry({ entry, onNavigate, fileDropBridge, onRecentDrop })
       href={workspaceHref(href)}
       aria-current={active ? 'page' : undefined}
       aria-label={accessibleLabel}
-      aria-describedby={provider ? providerId : undefined}
+      aria-describedby={[provider && providerId, sortHintId].filter(Boolean).join(' ') || undefined}
+      aria-keyshortcuts={sortHintId ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       title={tooltip}
       data-file-drop-target={dropOver || undefined}
       onClick={onNavigate}
@@ -145,8 +146,10 @@ function WorkspaceList({
   open, compact, resizeProps, onNavigate, onDismiss, secondaryHeading,
   pinnedEntries = [], pinnedLabel, fileDropBridge, onRecentDrop, groupIcon: GroupIcon, extraIcon: ExtraIcon,
   onAddLocation, onEditLocation, onRemoveLocation, onDetailsLocation, onSyncLocation, onRefreshLocation, listSwipeProps,
+  fileOrder, fileOrderReady, onFileOrderChange, pinnedKnownIds, onPinnedOrderMove,
 }) {
   const { t } = useTranslation()
+  const sortHintId = useId()
   const [retained, setRetained] = useState(compact && open)
   useLayoutEffect(() => {
     if (!compact) { setRetained(false); return }
@@ -159,12 +162,12 @@ function WorkspaceList({
   const link = entry => {
     const edit = entry.editable && onEditLocation, remove = entry.editable && onRemoveLocation
     const details = entry.remote && entry.currentRemoteView !== 'remote-details' && onDetailsLocation
-    const sync = entry.remote && entry.currentRemoteView !== 'remote-tasks' && onSyncLocation
+    const sync = entry.remote && entry.type !== 'sftp' && entry.currentRemoteView !== 'remote-tasks' && onSyncLocation
     const refresh = entry.remote && entry.refreshable && onRefreshLocation
     return entry.remote && (edit || remove || details || sync || refresh) ? <RemoteLocationMenu key={entry.href} entry={entry}
       onEdit={edit || undefined} onRemove={remove || undefined} onDetails={details || undefined} onSync={sync || undefined} onRefresh={refresh || undefined}>
-      <WorkspaceListEntry {...{ entry, onNavigate, fileDropBridge, onRecentDrop }} />
-    </RemoteLocationMenu> : <WorkspaceListEntry key={entry.href} {...{ entry, onNavigate, fileDropBridge, onRecentDrop }} />
+      <WorkspaceListEntry {...{ entry, onNavigate, fileDropBridge, onRecentDrop }} sortHintId={fileOrder && fileOrderReady ? sortHintId : undefined} />
+    </RemoteLocationMenu> : <WorkspaceListEntry key={entry.href} {...{ entry, onNavigate, fileDropBridge, onRecentDrop }} sortHintId={fileOrder && fileOrderReady ? sortHintId : undefined} />
   }
 
   return (
@@ -182,10 +185,12 @@ function WorkspaceList({
         </div>}
       </div>
       <nav className="list-entries" aria-label={heading.label}>
+        {fileOrder && fileOrderReady && <span className="sr-only" id={sortHintId}>{t('navigation.sortRowHint')}</span>}
         {pinnedEntries.length > 0 && (
           <div className="settings-navigation-group" role="group" aria-label={pinnedLabel}>
             <span className="settings-navigation-label" aria-hidden="true">{pinnedLabel}</span>
-            {pinnedEntries.map(link)}
+            {fileOrder ? <WorkspaceSortableList entries={pinnedEntries} order={fileOrder.filePinnedOrder} enabled={fileOrderReady} limit={Infinity}
+              onChange={(next, move) => onPinnedOrderMove({ next, ids: pinnedKnownIds, ...move })} renderEntry={link} /> : pinnedEntries.map(link)}
           </div>
         )}
         {groupLabel ? (
@@ -193,7 +198,8 @@ function WorkspaceList({
             <span className="settings-navigation-label" aria-hidden="true">
               {GroupIcon && <GroupIcon size={13} strokeWidth={1.75} />}{groupLabel}
             </span>
-            {entries.map(link)}
+            {fileOrder ? <WorkspaceSortableList entries={entries} order={fileOrder.fileQuickOrder} enabled={fileOrderReady}
+              onChange={value => onFileOrderChange('fileQuickOrder', value)} renderEntry={link} /> : entries.map(link)}
           </div>
         ) : groupModuleEntries(entries).map((section, index) => section.label
           ? <div key={section.label} className="settings-navigation-group module-navigation-group" role="group" aria-label={section.label}>
@@ -206,7 +212,8 @@ function WorkspaceList({
               {ExtraIcon && <ExtraIcon size={13} strokeWidth={1.75} />}{extraLabel}</span>
               {onAddLocation && <ToolbarButton label={t('webdav.add')} icon={Plus} onClick={onAddLocation} />}
             </div>
-            {extraEntries.map(link)}
+            {fileOrder ? <WorkspaceSortableList entries={extraEntries} order={fileOrder.fileLocationOrder} enabled={fileOrderReady}
+              onChange={value => onFileOrderChange('fileLocationOrder', value)} renderEntry={link} /> : extraEntries.map(link)}
           </div>
         )}
       </nav>
@@ -220,17 +227,7 @@ function SessionChecking() {
   return <main className="session-checking" role="status">{t('status.loading')}</main>
 }
 
-function useHttpsCertificate() {
-  const [certificate, setCertificate] = useState(null)
-  useEffect(() => {
-    const controller = new AbortController()
-    void readHttpsCertificate(controller.signal).then(value => { if (!controller.signal.aborted) setCertificate(value) }).catch(() => {})
-    return () => controller.abort()
-  }, [])
-  return certificate
-}
-
-function SignInScreen({ platform, session, certificate }) {
+function SignInScreen({ platform, session }) {
   const { SignIn, refreshSession } = platform
   return (
     <main className="sign-in-screen">
@@ -239,7 +236,7 @@ function SignInScreen({ platform, session, certificate }) {
           <img src="/icons/cordiss-mark-192.png" alt="" width="40" height="40" />
           <span>CordisS</span>
         </div>
-        <SignIn checked={session.checked} unavailable={session.unavailable} logoutState={session.logoutState} certificate={certificate}
+        <SignIn checked={session.checked} unavailable={session.unavailable} logoutState={session.logoutState}
           onRetry={session.logoutState === 'failed' ? () => { void platform.session.logout().catch(() => {}) } : refreshSession} />
       </div>
     </main>
@@ -252,7 +249,6 @@ function publicProfileId(pathname) {
 
 export default function App({ dashboard, activity, installation, platform }) {
   const session = platform.useSession()
-  const certificate = useHttpsCertificate()
   const { pathname } = useLocation()
   const subjectId = publicProfileId(pathname)
   if (subjectId && platform.PublicProfilePage) {
@@ -264,7 +260,7 @@ export default function App({ dashboard, activity, installation, platform }) {
   }
   if (!session.checked) return <SessionChecking />
   if (session.principal?.credential?.kind !== 'session') {
-    return <SignInScreen platform={platform} session={session} certificate={certificate} />
+    return <SignInScreen platform={platform} session={session} />
   }
   return (
     <Workspace
@@ -275,12 +271,11 @@ export default function App({ dashboard, activity, installation, platform }) {
       platform={platform}
       principal={session.principal}
       sessionUnavailable={session.unavailable}
-      certificate={certificate}
     />
   )
 }
 
-function Workspace({ dashboard, activity, installation, platform, principal, sessionUnavailable, certificate }) {
+function Workspace({ dashboard, activity, installation, platform, principal, sessionUnavailable }) {
   const { t } = useTranslation()
   const workspaceLocation = useLocation()
   const accountAppearance = useAccountAppearance(principal.id)
@@ -346,7 +341,10 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
     writeRecentVisits(principal.id, recentVisits)
   }, [principal.id, recentVisits])
   const mayAccess = permission => sessionMayAccess(principal, permission)
-  const pluginMenus = usePluginNavigation(platform.registry, mayAccess)
+  const allPluginMenus = usePluginNavigation(platform.registry, mayAccess)
+  const hasOwnFileAccess = mayAccess('storage:access') &&
+    (mayAccess('storage:read') || mayAccess(`storage:read:user:${principal.id}`))
+  const pluginMenus = allPluginMenus.filter(entry => entry.href !== '/app/plugins/shared-gallery' || !hasOwnFileAccess)
   const panels = platform.registry.panels('host:settings', mayAccess)
   const dashboardPanels = platform.registry.panels('host:dashboard', mayAccess)
   const { compact, open, width, toggle, closeOnMobile, preferences, resizeProps, swipeProps, listSwipeProps } =
@@ -372,6 +370,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   const isTrash = fileView?.type === 'trash'
   const isRemoteTasks = fileView?.type === 'remote-tasks'
   const isRemoteDetails = fileView?.type === 'remote-details'
+  const isGallery = fileView?.type === 'media'
   const isRecentFile = fileView?.type === 'recent-file'
   const previewId = fileView?.fileId
   const taskId = taskRouteId(routePath)
@@ -457,8 +456,10 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   const [searchTriggerSlot, setSearchTriggerSlot] = useState(null)
   const [pageProgressSlot, setPageProgressSlot] = useState(null)
   const [activeToolbarSearch, setActiveToolbarSearch] = useState(null)
-  const hasFileToolbar = !locationEditorId && !backupFolderId && canReadFiles &&
-    (fileView?.type === 'home' || isRecent || isTrash || Boolean(location || folderTrail || fileView?.type === 'remote' && remoteLocation))
+  const galleryEditor = isGallery && new URLSearchParams(navigation.search).has('photo-virtual')
+  const hasFileToolbar = !locationEditorId && !backupFolderId && !galleryEditor && (
+    sdkPath === '/app/plugins/shared-gallery' || canReadFiles &&
+      (isGallery || fileView?.type === 'home' || isRecent || isTrash || Boolean(location || folderTrail || fileView?.type === 'remote' && remoteLocation)))
   const isIdentityAdmin = sdkPath === identityAdmin
   const canManageIdentity = mayAccess('identity:subjects:manage') || mayAccess('identity:groups:manage')
   const canManagePlugins = mayAccess('plugins:develop')
@@ -503,7 +504,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   const settingsSection = settingsEntries.some(entry => entry.id === entryId) ? entryId : 'appearance'
   function managedFolderEntry({ id, name }, icon, path = [{ id, name }]) {
     return {
-      href: userFolderPath(principal.id, path), label: name, icon,
+      href: userFolderPath(principal.id, path), label: name, icon, sortId: `folder:${id}`,
       active: id === fileView.folderId || fileView.type === 'user-path' && fileOwnerId === principal.id && folderTrail?.at(-1)?.id === id,
       dropTarget: { locationId: null, parentId: id, name, kind: 'folder' },
     }
@@ -516,18 +517,18 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   }) : []
   const entries = fileView && canReadFiles
     ? [
-        { href: userFolderPath(principal.id), label: t('files.home'), icon: House,
+        { href: userFolderPath(principal.id), label: t('files.home'), icon: House, sortId: 'builtin:home',
           active: fileView.type === 'home' || fileView.type === 'user-path' && fileOwnerId === principal.id && fileView.parts.length === 0,
           dropTarget: { locationId: null, parentId: null, name: t('files.home'), kind: 'folder' } },
-        { href: recentHref, label: t('files.recent'), icon: Clock3, active: isRecent,
+        { href: recentHref, label: t('files.recent'), icon: Clock3, sortId: 'builtin:recent', active: isRecent,
           dropTarget: { locationId: null, parentId: null, name: t('files.recent'), kind: 'recent' } },
-        { href: trashHref, label: t('files.trash'), icon: Trash2, active: isTrash,
+        { href: trashHref, label: t('files.trash'), icon: Trash2, sortId: 'builtin:trash', active: isTrash,
           dropTarget: { kind: 'trash' } },
+        { href: filesPath + '/media?type=image', label: t('files.galleryShortcut'), icon: Image, sortId: 'builtin:gallery', active: isGallery },
         ...standardShortcuts.flatMap(([name, icon]) => {
           const folder = homeFolders.find(item => item.name === name && !pinnedIds.has(item.id))
           return folder ? [managedFolderEntry(folder, icon)] : []
         }),
-        { href: '#' + filesPath + '/media', label: t('files.mediaLibrary'), icon: Film, active: fileView.type === 'media' },
       ]
     : isSettings
     ? settingsEntries.map(entry => ({
@@ -565,10 +566,10 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
     })
   }
   const extraEntries = fileView && canReadFiles ? [...locations.map(item => ({
-    href: item.root ? hostFolderPath(item.root) : hostLocationHref(item.id), label: item.label, icon: HardDrive,
+    href: item.root ? hostFolderPath(item.root) : hostLocationHref(item.id), label: item.label, icon: HardDrive, sortId: `host:${item.id}`,
     active: item.id === fileView.locationId || item.id === location?.id,
     dropTarget: { locationId: item.id, parentId: null, name: item.label, kind: 'folder' },
-  })), ...remoteLocations.map(item => ({ href: remoteLocationHref(item.id), label: item.label, icon: locationIcon(item.type),
+  })), ...remoteLocations.map(item => ({ href: remoteLocationHref(item.id), label: item.label, icon: locationIcon(item.type), sortId: `remote:${item.type}:${item.id}`,
     ...sidebarLocationPresentation(item), id: item.id, type: item.type, principalId: principal.id, editable: item.editable === true, remote: true,
     currentRemoteView: item.id === fileView.remoteId ? fileView.type : null,
     refreshable: item.id === fileView.remoteId && ['remote', 'remote-tasks', 'remote-details'].includes(fileView.type),
@@ -821,6 +822,11 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
           entries={entries}
           pinnedEntries={pinnedEntries}
           pinnedLabel={t('files.pinned')}
+          fileOrder={fileView && canReadFiles ? accountAppearance.appearance : null}
+          fileOrderReady={accountAppearance.ready}
+          onFileOrderChange={(key, value) => accountAppearance.update({ [key]: value })}
+          pinnedKnownIds={[...new Set(pinnedFolders.map(path => `folder:${path.at(-1).id}`))]}
+          onPinnedOrderMove={accountAppearance.movePinned}
           fileDropBridge={fileDropBridge}
           onRecentDrop={rejectRecentDrop}
           onAddLocation={canManageLocations && !locationEditorId && !backupFolderId ? () => editLocation(null) : undefined}
@@ -845,8 +851,9 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
         />
       )}
       {locationNotice && <Notification>{locationNotice}</Notification>}
-      {accountAppearance.failed && (!isSettings || settingsSection !== 'appearance') && <Notification kind="error">
-        {t(accountAppearance.failed === 'load' ? 'settings.appearanceLoadError' : 'settings.appearanceSaveError')}
+      {accountAppearance.failed && (accountAppearance.failed === 'file-order-save' || !isSettings || settingsSection !== 'appearance') && <Notification kind="error">
+        {t(accountAppearance.failed === 'load' ? 'settings.appearanceLoadError' :
+          accountAppearance.failed === 'file-order-save' ? 'files.sortSaveError' : 'settings.appearanceSaveError')}
       </Notification>}
       {webDavRemove && <WebDavRemove source={webDavRemove} onClose={() => setWebDavRemove(null)} onRemoved={id => {
         setWebDavRemove(null); refreshRemote(); announceSourceChange()
@@ -895,14 +902,12 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
                 icon={editingDashboard ? Check : SlidersHorizontal} aria-pressed={editingDashboard}
                 onClick={() => setEditingDashboard(value => !value)} />}
               {canPrompt && <ToolbarButton label={t('app.install')} icon={Download} onClick={() => installation.install()} />}
-              {platform.CertificateAction && <platform.CertificateAction certificate={certificate} />}
               {showPersonalLogout && <ToolbarButton className="cordiss-personal-logout" label={t('navigation.logout')}
                 icon={LogOut} disabled={signingOut} onClick={signOut} />}
               {hasWorkspaceToolbar && <div className="app-header-global-tools" ref={setGlobalToolbarSlot} />}
           </div>
           {hasWorkspaceToolbar && <div className="app-header-search-trigger" ref={setSearchTriggerSlot} />}
         </div>
-        {platform.HttpWorkspaceWarning && <platform.HttpWorkspaceWarning />}
         <div className="app-header-search-slot" ref={setSearchToolbarSlot} />
         <div className="app-header-progress-slot" ref={setPageProgressSlot} />
       </header>
@@ -928,12 +933,12 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
         ) : backupFolderId ? (
           canScheduleBackup ? <CloudBackupEditor key={backupFolderId} principal={principal} folderId={backupFolderId}
             parentId={folderTrail?.at(-1)?.id ?? null} parentReady={Boolean(folderTrail)} initialFolder={backupTarget}
-            sources={remoteLocations} onClose={closeBackupEditor} /> : <p className="dashboard-empty" role="status">{t('status.unavailable')}</p>
+            sources={remoteLocations.filter(source => source.type !== 'sftp')} onClose={closeBackupEditor} /> : <p className="dashboard-empty" role="status">{t('status.unavailable')}</p>
         ) : isRemoteDetails ? (
           canReadFiles && remoteState.phase === 'ready' && remoteLocation ?
             <CloudLocationDetail key={`${principal.id}:${remoteLocation.id}`} source={remoteLocation}
               canConfigure={canManageLocations && remoteLocation.editable === true} onConfigure={() => editLocation(remoteLocation)}
-              onSyncTasks={() => openRemoteTasks(remoteLocation.id)} onClose={closeRemoteDetails} /> :
+              onSyncTasks={remoteLocation.type === 'sftp' ? undefined : () => openRemoteTasks(remoteLocation.id)} onClose={closeRemoteDetails} /> :
             <p className="dashboard-empty" role="status">{t(remoteState.phase === 'loading' && canReadFiles ? 'status.loading' : 'status.unavailable')}</p>
         ) : isRemoteTasks ? (
           canReadFiles && remoteState.phase === 'ready' && remoteLocation ?
@@ -995,7 +1000,8 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
             ? <PluginPanels registry={platform.registry} container="host:settings" mayAccess={mayAccess} />
             : <SettingsPage section={settingsSection} canManageServices={canManagePlugins}
                 canManageNotices={mayAccess('identity:subjects:manage')}
-                canManageAlerts={mayAccess('identity:subjects:manage') && mayAccess('plugins:develop')} accountAppearance={accountAppearance}
+                canManageAlerts={mayAccess('identity:subjects:manage') && mayAccess('plugins:develop')}
+                accountAppearance={accountAppearance.failed === 'file-order-save' ? { ...accountAppearance, failed: null } : accountAppearance}
                 destinations={destinations} {...preferences} />
         ) : (
           <OverviewPage owner={principal.id} editing={editingDashboard} onEditingChange={setEditingDashboard} canManage={canManageDashboard} panels={dashboardPanels} onNavigate={follow} toolbarTarget={dashboardToolbarSlot}

@@ -3,15 +3,7 @@ import {
 } from '@simplewebauthn/browser'
 
 export function passkeyAvailable() {
-  const { protocol, hostname } = globalThis.location ?? {}
-  // A secure context also includes HTTP loopback; this application requires an
-  // HTTPS domain and does not offer WebAuthn on IP-address origins.
-  if (globalThis.isSecureContext !== true || protocol !== 'https:' || typeof hostname !== 'string') return false
-  const labels = hostname.split('.')
-  if (hostname.length > 253 || labels.every(label => /^\d+$/.test(label)) ||
-      !labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return false
-  return typeof globalThis.navigator?.credentials?.create === 'function' &&
-    typeof globalThis.navigator?.credentials?.get === 'function' && browserSupportsWebAuthn()
+  return globalThis.isSecureContext === true && browserSupportsWebAuthn()
 }
 
 export function providerLabel(provider, locale) {
@@ -21,7 +13,6 @@ export function providerLabel(provider, locale) {
 
 export async function performPasskey(kind, options, signal) {
   signal?.throwIfAborted()
-  if (!passkeyAvailable()) throw new DOMException('Passkey unavailable for this origin', 'NotAllowedError')
   const cancel = () => WebAuthnAbortService.cancelCeremony()
   signal?.addEventListener('abort', cancel, { once: true })
   try {

@@ -3,18 +3,28 @@ import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdtemp, open, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
 
 const execute = promisify(execFile)
 const helperSource = fileURLToPath(new URL('./host-directory.c', import.meta.url))
 const listingLimit = 2 * 1024 * 1024
 export const HOST_FILE_TRANSFER_LIMIT = 16 * 1024 * 1024
+// The wire length is a JavaScript Number, so it must remain exactly representable.
+export const HOST_FILE_STREAM_TRANSFER_LIMIT = Number.MAX_SAFE_INTEGER
+export const HOST_FILE_STREAM_CONTRACT_VERSION = 1
+export const HOST_FILE_MAX_STREAM_UPLOADS = 2
+export const HOST_FILE_MAX_STREAM_DOWNLOADS = 2
+export const HOST_FILE_MAX_STREAM_TRANSFERS = 3
+const legacyTransferLimit = HOST_FILE_TRANSFER_LIMIT
 const maxActiveOperations = 4
 const listingTimeoutMs = 5_000
 const fileTimeoutMs = 15_000
 const killGraceMs = 1_000
+const streamIdleMs = 60_000
+const streamChunkBytes = 64 * 1024
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const helperErrors = {
   1: 'not_found',
@@ -23,6 +33,9 @@ const helperErrors = {
   4: 'forbidden',
   5: 'conflict',
   6: 'too_large',
+  8: 'insufficient_space',
+  9: 'cleanup_unconfirmed',
+  10: 'published_cleanup_unconfirmed',
 }
 
 export class HostDirectoryError extends Error {
@@ -30,6 +43,38 @@ export class HostDirectoryError extends Error {
     super(code)
     this.code = code
   }
+}
+
+function waitForStatus(input, cancel) {
+  let buffered = '', ended = false, failure
+  const queue = [], waiters = []
+  function flush() {
+    while (waiters.length && (queue.length || ended || failure)) {
+      const waiter = waiters.shift()
+      if (failure) waiter.reject(failure)
+      else if (queue.length) waiter.resolve(queue.shift())
+      else waiter.resolve(undefined)
+    }
+  }
+  input.on('data', bytes => {
+    buffered += bytes.toString('ascii')
+    if (buffered.length > 128) {
+      failure = new HostDirectoryError('unavailable'); cancel(); flush(); return
+    }
+    let newline
+    while ((newline = buffered.indexOf('\n')) !== -1) {
+      queue.push(buffered.slice(0, newline)); buffered = buffered.slice(newline + 1)
+      if (queue.length > 4) { failure = new HostDirectoryError('unavailable'); cancel(); break }
+    }
+    flush()
+  })
+  input.once('error', () => { failure = new HostDirectoryError('unavailable'); flush() })
+  input.once('end', () => { ended = true; if (buffered) failure = new HostDirectoryError('unavailable'); flush() })
+  return () => new Promise((resolve, reject) => { waiters.push({ resolve, reject }); flush() })
+}
+
+function validStreamInput(value) {
+  return value && typeof value[Symbol.asyncIterator] === 'function'
 }
 
 function parseEntries(output) {
@@ -125,13 +170,17 @@ function runHelper(binary, root, args, { signal, input, outputLimit, outputError
 // Only trusted startup configuration supplies absolute paths. Browser
 // operations use an inherited root descriptor and walk components one at a
 // time, excluding symbolic links and other mounts.
-export async function openHostDirectories(locations) {
+export async function openHostDirectories(locations, { enableStreaming = false } = {}) {
+  if (typeof enableStreaming !== 'boolean') throw new TypeError('enableStreaming must be a boolean')
   const handles = new Map()
   const active = new Set()
   const closing = new AbortController()
   let directory
   let binary
   let cleanup
+  let streamSupported = false
+  let activeUploads = 0
+  let activeDownloads = 0
 
   function close() {
     cleanup ??= (async () => {
@@ -158,14 +207,25 @@ export async function openHostDirectories(locations) {
           throw new Error('Cannot open configured host files location: ' + id)
         }
       }
-      directory = await mkdtemp(join(tmpdir(), 'cordiss-host-files-'))
+      const helperTemp = process.env.CORDISS_HOST_FILES_HELPER_TMPDIR
+      if (helperTemp !== undefined && (!isAbsolute(helperTemp) || /[\u0000-\u001f\u007f]/u.test(helperTemp))) {
+        throw new Error('Invalid host file helper temporary directory')
+      }
+      directory = await mkdtemp(join(helperTemp ?? tmpdir(), 'cordiss-host-files-'))
       binary = join(directory, 'host-directory')
       try {
         await execute('/usr/bin/cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-o', binary, helperSource], {
           timeout: 30_000, maxBuffer: 128 * 1024,
         })
       } catch {
-        throw new Error('Host file browsing requires a working C compiler at /usr/bin/cc')
+        throw new Error('Host file browsing requires a working C compiler and writable helper temporary directory')
+      }
+      if (enableStreaming) {
+        try {
+          const { stdout } = await execute(binary, ['stream-capabilities'], { env: {}, timeout: 5_000, maxBuffer: 64 })
+          if (stdout !== '0\n' && stdout !== '1\n') throw new Error('invalid capability')
+          streamSupported = stdout === '1\n'
+        } catch { throw new Error('Host file helper capability unavailable') }
       }
     }
   } catch (error) {
@@ -191,12 +251,311 @@ export async function openHostDirectories(locations) {
   }
 
   async function inspect(locationId, path, signal) {
-    return parseEntries(await operate(locationId, ['list', ...path], signal, {
+    return parseEntries(await operate(locationId, [streamSupported ? 'list-stream' : 'list', ...path], signal, {
       outputLimit: listingLimit, outputError: 'too_many_entries', timeout: listingTimeoutMs,
     }))
   }
 
+  function beginTransfer(locationId, kind, args, signal) {
+    const root = handles.get(locationId)
+    if (!root) throw new HostDirectoryError('not_found')
+    if (signal !== undefined && !(signal instanceof AbortSignal)) throw new HostDirectoryError('invalid_input')
+    if (closing.signal.aborted || signal?.aborted) throw new HostDirectoryError('aborted')
+    if (!streamSupported || active.size >= maxActiveOperations ||
+        activeUploads + activeDownloads >= HOST_FILE_MAX_STREAM_TRANSFERS ||
+        kind === 'upload' && activeUploads >= HOST_FILE_MAX_STREAM_UPLOADS ||
+        kind === 'download' && activeDownloads >= HOST_FILE_MAX_STREAM_DOWNLOADS) {
+      throw new HostDirectoryError('unavailable')
+    }
+    const lifetime = Promise.withResolvers(), cancellation = new AbortController()
+    if (kind === 'upload') activeUploads++; else activeDownloads++
+    active.add(lifetime.promise)
+    let child
+    try {
+      child = spawn(binary, args, { env: {}, stdio: [kind === 'upload' ? 'pipe' : 'ignore',
+        kind === 'download' ? 'pipe' : 'ignore', 'ignore', root.fd, 'pipe', kind === 'upload' ? 'pipe' : 'ignore'] })
+    } catch {
+      active.delete(lifetime.promise); if (kind === 'upload') activeUploads--; else activeDownloads--
+      lifetime.resolve(); throw new HostDirectoryError('unavailable')
+    }
+    let released = false, stopReason, killTimer, idleTimer, exitedValue, committed = false
+    let spawnError
+    const exited = new Promise(resolve => {
+      child.once('error', error => { spawnError = error })
+      child.once('close', (code, termination) => {
+        exitedValue = { code, termination, spawnError }
+        clearTimeout(killTimer)
+        resolve(exitedValue)
+      })
+    })
+    child.stdin?.on('error', () => {})
+    child.stdout?.on('error', () => {})
+    child.stdio[5]?.on('error', () => {})
+    function stop(reason = 'aborted') {
+      if (stopReason) return
+      stopReason = reason
+      cancellation.abort(reason)
+      if (exitedValue) return
+      child.stdin?.destroy()
+      if (!committed) child.stdio[5]?.end('A')
+      child.kill('SIGTERM')
+      killTimer = setTimeout(() => child.kill('SIGKILL'), killGraceMs)
+      killTimer.unref()
+    }
+    function touch() {
+      clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => stop('aborted'), streamIdleMs)
+      idleTimer.unref()
+    }
+    const onAbort = () => stop('aborted')
+    closing.signal.addEventListener('abort', onAbort, { once: true })
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (closing.signal.aborted || signal?.aborted) onAbort()
+    touch()
+    const nextStatus = waitForStatus(child.stdio[4], () => stop('unavailable'))
+    async function wait(promise) {
+      return new Promise((resolve, reject) => {
+        let settled = false
+        function finish(fn, value) {
+          if (settled) return
+          settled = true
+          cancellation.signal.removeEventListener('abort', onStop)
+          child.removeListener('close', onClose)
+          fn(value)
+        }
+        function onStop() { finish(reject, new HostDirectoryError(cancellation.signal.reason ?? 'aborted')) }
+        function onClose(code) { finish(reject, new HostDirectoryError(helperErrors[code] ?? 'unavailable')) }
+        cancellation.signal.addEventListener('abort', onStop, { once: true })
+        child.once('close', onClose)
+        Promise.resolve(promise).then(value => finish(resolve, value), error => finish(reject, error))
+        if (cancellation.signal.aborted) onStop()
+        else if (exitedValue) queueMicrotask(() => onClose(exitedValue.code))
+      })
+    }
+    function release() {
+      if (released) return
+      released = true
+      clearTimeout(idleTimer); clearTimeout(killTimer)
+      closing.signal.removeEventListener('abort', onAbort); signal?.removeEventListener('abort', onAbort)
+      active.delete(lifetime.promise)
+      if (kind === 'upload') activeUploads--; else activeDownloads--
+      lifetime.resolve()
+    }
+    if (kind === 'upload') exited.then(release)
+    function markCommit() { committed = true }
+    return { child, exited, nextStatus, wait, stop, touch, release, markCommit,
+      signal: cancellation.signal,
+      get stopped() { return stopReason }, get exitedValue() { return exitedValue } }
+  }
+
+  async function cleanupStoppedUpload(operation) {
+    operation.stop()
+    const result = await operation.exited
+    operation.release()
+    // SIGTERM can terminate only before the helper installs its handler;
+    // installation precedes staging creation. Other signals may leave staging.
+    if (result.code === 9 || (result.termination && result.termination !== 'SIGTERM') || result.spawnError) {
+      throw new HostDirectoryError('cleanup_unconfirmed')
+    }
+    if (result.code === 10) throw new HostDirectoryError('published_cleanup_unconfirmed')
+    return result
+  }
+
+  async function stopUpload(operation, fallback) {
+    const result = await cleanupStoppedUpload(operation)
+    if (result.code === 8) throw new HostDirectoryError('insufficient_space')
+    throw new HostDirectoryError(fallback)
+  }
+
+  async function stageUpload(locationId, parent, name, { size, body, signal } = {}) {
+    if (!Array.isArray(parent) || typeof name !== 'string' || !Number.isSafeInteger(size) || size < 0 ||
+        !validStreamInput(body)) throw new HostDirectoryError('invalid_input')
+    if (size > HOST_FILE_STREAM_TRANSFER_LIMIT) throw new HostDirectoryError('too_large')
+    const staging = '.cordiss-upload-' + randomBytes(16).toString('hex')
+    const operation = beginTransfer(locationId, 'upload', ['upload-stream', staging, String(size), ...parent, name], signal)
+    let iterator
+    let total = 0, ready = false, decision = 'pending'
+    let abortPromise
+    try {
+      iterator = body[Symbol.asyncIterator]()
+      if (!iterator || typeof iterator.next !== 'function') throw new HostDirectoryError('invalid_input')
+      while (true) {
+        const part = await operation.wait(iterator.next())
+        if (!part || typeof part !== 'object') throw new HostDirectoryError('invalid_input')
+        if (part.done) break
+        if (!(part.value instanceof Uint8Array) || part.value.byteLength > size - total) throw new HostDirectoryError('invalid_input')
+        total += part.value.byteLength
+        for (let offset = 0; offset < part.value.byteLength; offset += streamChunkBytes) {
+          const chunk = part.value.subarray(offset, offset + streamChunkBytes)
+          await operation.wait(new Promise((resolve, reject) => operation.child.stdin.write(chunk, error => error ? reject(error) : resolve())))
+          operation.touch()
+        }
+      }
+      if (total !== size) throw new HostDirectoryError('invalid_input')
+      await operation.wait(new Promise((resolve, reject) => operation.child.stdin.end(error => error ? reject(error) : resolve())))
+      const status = await operation.wait(operation.nextStatus())
+      if (status !== 'R') throw new HostDirectoryError('unavailable')
+      ready = true
+    } catch (error) {
+      try { const returned = iterator?.return?.(); Promise.resolve(returned).catch(() => {}) } catch {}
+      return stopUpload(operation, error instanceof HostDirectoryError ? error.code : 'unavailable')
+    }
+    if (!ready) return stopUpload(operation, 'unavailable')
+    return Object.freeze({
+      async commit(authorize) {
+        if (decision !== 'pending' || typeof authorize !== 'function') throw new HostDirectoryError('invalid_input')
+        decision = 'authorizing'
+        let allowed = false
+        try { allowed = await operation.wait(Promise.resolve().then(authorize)) === true } catch {}
+        if (decision !== 'authorizing') {
+          if (abortPromise) await abortPromise
+          throw new HostDirectoryError('aborted')
+        }
+        if (!allowed || operation.stopped) {
+          const reason = operation.stopped ? 'aborted' : 'forbidden'
+          decision = 'aborting'
+          abortPromise = (async () => { await cleanupStoppedUpload(operation); decision = 'aborted' })()
+          await abortPromise
+          throw new HostDirectoryError(reason)
+        }
+        decision = 'sent'; operation.markCommit(); operation.touch()
+        try {
+          operation.child.stdio[5].end('C')
+          const status = await operation.wait(operation.nextStatus())
+          const result = await operation.exited
+          operation.release()
+          if (status !== 'D' || result.code !== 0) {
+            if (result.code === 5) throw new HostDirectoryError('conflict')
+            if (result.code === 10) throw new HostDirectoryError('published_cleanup_unconfirmed')
+            throw new HostDirectoryError('outcome_uncertain')
+          }
+          decision = 'committed'
+        } catch (error) {
+          operation.stop('unavailable')
+          const result = await operation.exited
+          operation.release()
+          // Helper code 4 or 5 is returned only before publication and after
+          // verified staging cleanup; other post-commit failures stay uncertain.
+          if (result.code === 4 || result.code === 5) {
+            decision = 'aborted'; abortPromise = Promise.resolve()
+            throw new HostDirectoryError(result.code === 4 ? 'forbidden' : 'conflict')
+          }
+          if (result.code === 10) {
+            decision = 'published-uncertain'
+            throw new HostDirectoryError('published_cleanup_unconfirmed')
+          }
+          decision = 'uncertain'
+          throw new HostDirectoryError('outcome_uncertain')
+        }
+      },
+      async abort() {
+        if (decision === 'committed') return
+        if (abortPromise) return abortPromise
+        if (decision === 'aborted') return
+        if (decision === 'uncertain') throw new HostDirectoryError('outcome_uncertain')
+        if (decision === 'published-uncertain') throw new HostDirectoryError('published_cleanup_unconfirmed')
+        const sent = decision === 'sent'
+        decision = 'aborting'
+        abortPromise = (async () => {
+          if (sent) {
+            operation.stop()
+            const result = await operation.exited
+            operation.release()
+            if (result.code === 10) { decision = 'published-uncertain'; throw new HostDirectoryError('published_cleanup_unconfirmed') }
+            decision = 'uncertain'
+            throw new HostDirectoryError('outcome_uncertain')
+          }
+          await cleanupStoppedUpload(operation)
+          decision = 'aborted'
+        })()
+        return abortPromise
+      },
+    })
+  }
+
+  async function openDownload(locationId, path, { signal } = {}) {
+    if (!Array.isArray(path) || !path.length) throw new HostDirectoryError('invalid_input')
+    const operation = beginTransfer(locationId, 'download', ['download-stream', ...path], signal)
+    let size
+    try {
+      const status = await operation.wait(operation.nextStatus())
+      if (!/^S(?:0|[1-9]\d{0,15})$/.test(status ?? '')) throw new HostDirectoryError('unavailable')
+      size = Number(status.slice(1))
+      if (!Number.isSafeInteger(size) || size > HOST_FILE_STREAM_TRANSFER_LIMIT) throw new HostDirectoryError('unavailable')
+      if (size === 0) {
+        const result = await operation.exited
+        if (result.code !== 0) throw new HostDirectoryError(helperErrors[result.code] ?? 'unavailable')
+      }
+    } catch (error) {
+      operation.stop('unavailable')
+      const result = await operation.exited
+      operation.release()
+      if (operation.stopped === 'aborted') throw new HostDirectoryError('aborted')
+      throw error instanceof HostDirectoryError ? error : new HostDirectoryError(helperErrors[result.code] ?? 'unavailable')
+    }
+    let delivered = false
+    const completion = Promise.withResolvers()
+    // Consumers can attach later; avoid an unhandled rejection on cancellation.
+    completion.promise.catch(() => {})
+    async function* chunks() {
+      let previous, count = 0
+      try {
+        for await (const value of operation.child.stdout) {
+          const chunk = Buffer.from(value)
+          count += chunk.length
+          if (count > size) throw new HostDirectoryError('unavailable')
+          operation.touch()
+          if (previous) yield previous
+          previous = chunk
+        }
+        const result = await operation.exited
+        if (operation.stopped) throw new HostDirectoryError('aborted')
+        if (result.code !== 0 || count !== size) throw new HostDirectoryError(helperErrors[result.code] ?? 'unavailable')
+        if (previous) yield previous
+        delivered = true
+      } finally {
+        if (!delivered && !operation.exitedValue) operation.stop()
+      }
+    }
+    const stream = Readable.from(chunks(), { objectMode: false, highWaterMark: streamChunkBytes })
+    let settled = false, cancelPromise
+    const abortStream = () => { if (!settled) stream.destroy(new HostDirectoryError('aborted')) }
+    operation.signal.addEventListener('abort', abortStream, { once: true })
+    function removeAbort() { operation.signal.removeEventListener('abort', abortStream) }
+    stream.once('end', () => { settled = true; removeAbort(); operation.release(); completion.resolve() })
+    stream.once('error', error => {
+      settled = true; removeAbort(); operation.stop()
+      operation.exited.then(operation.release)
+      completion.reject(error instanceof HostDirectoryError ? error : new HostDirectoryError('unavailable'))
+    })
+    stream.once('close', () => {
+      if (settled) return
+      settled = true; removeAbort(); operation.stop()
+      operation.exited.then(operation.release)
+      completion.reject(new HostDirectoryError('aborted'))
+    })
+    async function cancel() {
+      if (!cancelPromise) cancelPromise = (async () => {
+        if (!settled) { operation.stop(); stream.destroy(new HostDirectoryError('aborted')) }
+        await operation.exited
+        operation.release()
+      })()
+      return cancelPromise
+    }
+    if (operation.signal.aborted) abortStream()
+    if (size === 0) stream.resume()
+    return Object.freeze({ size, stream, completed: completion.promise, cancel })
+  }
+
   return {
+    streamCapabilities: Object.freeze({ supported: streamSupported,
+      maxFileBytes: streamSupported ? HOST_FILE_STREAM_TRANSFER_LIMIT : legacyTransferLimit,
+      sizeLimitKind: streamSupported ? 'protocol' : 'legacy',
+      maxUploads: streamSupported ? HOST_FILE_MAX_STREAM_UPLOADS : 0,
+      maxDownloads: streamSupported ? HOST_FILE_MAX_STREAM_DOWNLOADS : 0,
+      maxTransfers: streamSupported ? HOST_FILE_MAX_STREAM_TRANSFERS : 0 }),
+    stageUpload,
+    openDownload,
     async list(locationId, path, signal) {
       const { entries } = await inspect(locationId, path, signal)
       return entries.map(({ capabilities, ...entry }) => entry)
@@ -204,7 +563,7 @@ export async function openHostDirectories(locations) {
     inspect,
     download(locationId, path, signal) {
       return operate(locationId, ['download', ...path], signal, {
-        outputLimit: HOST_FILE_TRANSFER_LIMIT, outputError: 'too_large',
+        outputLimit: legacyTransferLimit, outputError: 'too_large',
       })
     },
     async mkdir(locationId, parentPath, name, signal) {
@@ -218,7 +577,7 @@ export async function openHostDirectories(locations) {
     },
     async upload(locationId, parentPath, name, bytes, signal) {
       if (!Buffer.isBuffer(bytes)) throw new HostDirectoryError('invalid_input')
-      if (bytes.length > HOST_FILE_TRANSFER_LIMIT) throw new HostDirectoryError('too_large')
+      if (bytes.length > legacyTransferLimit) throw new HostDirectoryError('too_large')
       const staging = '.cordiss-upload-' + randomBytes(16).toString('hex')
       await operate(locationId, ['upload', staging, String(bytes.length), ...parentPath, name], signal, { input: bytes })
     },

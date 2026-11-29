@@ -266,57 +266,6 @@
   gap: 18px;
 }
 
-.cordiss-identity__http-warning {
-  margin: 0 0 18px;
-  padding: 10px 12px;
-  border: 1px solid #e5c47b;
-  border-radius: 6px;
-  color: #704800;
-  background: #fff4d8;
-  font-size: .875rem;
-  line-height: 1.5;
-}
-
-.cordiss-identity__workspace-http-warning {
-  padding: 6px var(--gutter, 16px);
-  border-block-start: 1px solid #e5c47b;
-  color: #704800;
-  background: #fff4d8;
-  font-size: .8125rem;
-  line-height: 1.4;
-}
-
-.cordiss-identity__certificate {
-  margin-block-start: 18px;
-  border-block-start: 1px solid var(--border);
-  color: var(--foreground);
-  font-size: .875rem;
-}
-
-.cordiss-identity__certificate > summary {
-  min-height: 44px;
-  padding-block: 12px;
-  color: var(--accent);
-  cursor: pointer;
-}
-
-.cordiss-identity__certificate > summary:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.cordiss-identity__certificate-content {
-  display: grid;
-  gap: 10px;
-  line-height: 1.5;
-}
-
-.cordiss-identity__certificate-content :is(p, ul) { margin: 0; }
-.cordiss-identity__certificate-content ul { padding-inline-start: 20px; }
-.cordiss-identity__certificate-content li + li { margin-block-start: 6px; }
-.cordiss-identity__certificate-content :is(a, button) { min-height: 44px; width: fit-content; }
-.cordiss-identity__fingerprint code { overflow-wrap: anywhere; }
-
 .cordiss-identity__login-title {
   margin: 0;
   color: var(--foreground);

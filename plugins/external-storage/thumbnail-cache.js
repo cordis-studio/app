@@ -12,19 +12,6 @@ const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('c
 let active = 0
 let lastTouch = 0
 
-// Persistent data is optional. In an insecure browser context, SubtleCrypto may
-// be absent; never substitute plaintext storage or a non-cryptographic nonce.
-function persistentCacheAvailable() {
-  try {
-    if (typeof window !== 'undefined' && globalThis.isSecureContext !== true) return false
-    const api = globalThis.crypto, subtle = api?.subtle
-    if (typeof api?.getRandomValues !== 'function' || !subtle ||
-        !['digest', 'importKey', 'encrypt', 'decrypt'].every(name => typeof subtle[name] === 'function')) return false
-    api.getRandomValues(new Uint8Array(1))
-    return true
-  } catch { return false }
-}
-
 function touchTime() {
   lastTouch = Math.max(Date.now() * 1000, lastTouch + 1)
   return lastTouch
@@ -103,23 +90,25 @@ function transactionDone(transaction) {
 
 const guardId = namespace => 'guard:' + namespace
 export async function thumbnailCacheLease(namespace) {
-  if (!persistentCacheAvailable()) return undefined
   const db = await openCache()
   try {
     const row = await requestResult(db.transaction('metadata', 'readonly').objectStore('metadata').get(guardId(namespace)))
-    if (!persistentCacheAvailable()) return undefined
     return Number.isSafeInteger(row?.generation) && row.generation >= 0 ? row.generation : 0
   } finally { db.close() }
 }
 
 async function cacheKey(context, id, version) {
-  if (!context || typeof context.namespace !== 'string' || typeof context.key !== 'string' ||
+  if (!context || typeof context.namespace !== 'string' ||
+      !(typeof context.key === 'string' || typeof CryptoKey === 'function' && context.key instanceof CryptoKey &&
+        context.key.algorithm?.name === 'AES-GCM' && !context.key.extractable) ||
       typeof id !== 'string' || !id || typeof version !== 'string' || !version) throw new Error('invalid_cache_key')
   const digest = await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify([context.namespace, id, version])))
   return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
 }
 
 async function encryptionKey(context) {
+  if (typeof CryptoKey === 'function' && context.key instanceof CryptoKey && context.key.algorithm?.name === 'AES-GCM' &&
+      !context.key.extractable) return context.key
   const raw = context.key.replace(/-/g, '+').replace(/_/g, '/')
   const bytes = Uint8Array.from(atob(raw + '='.repeat((4 - raw.length % 4) % 4)), char => char.charCodeAt(0))
   if (bytes.byteLength !== 32) throw new Error('invalid_cache_key')
@@ -135,18 +124,16 @@ async function removeKey(db, id) {
 }
 
 export async function hasThumbnailCache(context, id, version) {
-  if (!persistentCacheAvailable()) return false
   const key = await cacheKey(context, id, version), db = await openCache()
   try {
     const transaction = db.transaction('metadata', 'readonly')
     const row = await requestResult(transaction.objectStore('metadata').get(key))
-    return Boolean(persistentCacheAvailable() && row && row.namespace === context.namespace && Number.isFinite(row.savedAt) &&
+    return Boolean(row && row.namespace === context.namespace && Number.isFinite(row.savedAt) &&
       row.savedAt <= Date.now() && Date.now() - row.savedAt <= maxAgeMs)
   } finally { db.close() }
 }
 
 async function readEncrypted(context, id, version, kind) {
-  if (!persistentCacheAvailable()) return null
   const key = await cacheKey(context, id, version), db = await openCache()
   try {
     const transaction = db.transaction('images', 'readonly')
@@ -161,7 +148,6 @@ async function readEncrypted(context, id, version, kind) {
     try {
       const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv,
         additionalData: encoder.encode(key + ':' + row.mime + ':' + kind + ':' + row.savedAt) }, await encryptionKey(context), row.data)
-      if (!persistentCacheAvailable()) return null
       const touch = db.transaction('metadata', 'readwrite')
       const store = touch.objectStore('metadata')
       const lookup = store.get(key)
@@ -170,9 +156,9 @@ async function readEncrypted(context, id, version, kind) {
         catch { try { touch.abort() } catch {} }
       }
       await transactionDone(touch)
-      return persistentCacheAvailable() ? new Blob([plain], { type: row.mime }) : null
+      return new Blob([plain], { type: row.mime })
     } catch {
-      if (persistentCacheAvailable()) await removeKey(db, key).catch(() => {})
+      await removeKey(db, key).catch(() => {})
       return null
     }
   } finally { db.close() }
@@ -190,20 +176,19 @@ export async function readDirectoryCache(context, path) {
 }
 
 async function writeEncrypted(context, id, version, blob, signal, epoch, kind, lease) {
-  if (!persistentCacheAvailable() || lease === undefined) return
   if (!(blob instanceof Blob) || blob.size <= 0 || blob.size > maxItemBytes ||
       (kind === 'thumbnail' ? !allowed.has(blob.type) : blob.type !== 'application/json')) return
   signal?.throwIfAborted()
-  if (!persistentCacheAvailable() || epoch !== thumbnailCacheEpoch(context.namespace)) return
+  if (epoch !== thumbnailCacheEpoch(context.namespace)) return
   const key = await cacheKey(context, id, version), iv = crypto.getRandomValues(new Uint8Array(12)), savedAt = Date.now()
   const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv,
     additionalData: encoder.encode(key + ':' + blob.type + ':' + kind + ':' + savedAt) }, await encryptionKey(context), await blob.arrayBuffer())
   signal?.throwIfAborted()
-  if (!persistentCacheAvailable() || epoch !== thumbnailCacheEpoch(context.namespace)) return
+  if (epoch !== thumbnailCacheEpoch(context.namespace)) return
   const db = await openCache()
   try {
     signal?.throwIfAborted()
-    if (!persistentCacheAvailable() || epoch !== thumbnailCacheEpoch(context.namespace)) return
+    if (epoch !== thumbnailCacheEpoch(context.namespace)) return
     const transaction = db.transaction(['images', 'metadata'], 'readwrite')
     const abort = () => { try { transaction.abort() } catch {} }
     signal?.addEventListener('abort', abort, { once: true })
@@ -211,11 +196,10 @@ async function writeEncrypted(context, id, version, blob, signal, epoch, kind, l
     const guard = metadata.get(guardId(context.namespace))
     guard.onsuccess = () => {
       const generation = Number.isSafeInteger(guard.result?.generation) ? guard.result.generation : 0
-      if (!persistentCacheAvailable() || generation !== lease) return
+      if (generation !== lease || Array.isArray(guard.result?.denied) && guard.result.denied.includes(key)) return
       const read = metadata.getAll()
       read.onsuccess = () => {
         try {
-          if (!persistentCacheAvailable()) return
           const rows = read.result.filter(row => row.kind !== 'guard' && row.id !== key).sort((a, b) => a.touched - b.touched)
           let bytes = rows.reduce((sum, row) => sum + row.size, 0) + encrypted.byteLength
           while (rows.length >= maxEntries || bytes > maxBytes) {
@@ -234,27 +218,24 @@ async function writeEncrypted(context, id, version, blob, signal, epoch, kind, l
 }
 
 export async function writeThumbnailCache(context, id, version, blob, signal, epoch = thumbnailCacheEpoch(context.namespace), lease) {
-  signal?.throwIfAborted()
-  if (!persistentCacheAvailable()) return
   const generation = lease ?? await thumbnailCacheLease(context.namespace)
   return writeEncrypted(context, id, version, blob, signal, epoch, 'thumbnail', generation)
 }
 
 export async function writeDirectoryCache(context, path, listing, signal) {
-  signal?.throwIfAborted()
-  if (!persistentCacheAvailable()) return
   const lease = await thumbnailCacheLease(context.namespace)
-  if (lease === undefined) return
   const entries = listing.entries.map(entry => ({
     id: entry.id, name: entry.name, kind: entry.kind, size: entry.size, updatedAt: entry.updatedAt,
     ...(entry.pathSegment && { pathSegment: entry.pathSegment }), ...(entry.cacheId && { cacheId: entry.cacheId }),
     ...(entry.cacheVersion && { cacheVersion: entry.cacheVersion }), capabilities: entry.capabilities,
+    ...(typeof entry.cacheRef === 'string' && entry.cacheRef.length <= 6000 && /^[A-Za-z0-9_-]+$/.test(entry.cacheRef) &&
+      { cacheRef: entry.cacheRef }),
   }))
   const blob = new Blob([JSON.stringify({ entries, truncated: listing.truncated === true, expiresAt: Date.now() + maxAgeMs })], { type: 'application/json' })
   return writeEncrypted(context, 'directory:' + path, 'v1', blob, signal, thumbnailCacheEpoch(context.namespace), 'directory', lease)
 }
 
-export async function clearThumbnailCache(namespace) {
+export async function clearThumbnailCache(namespace, { includeDirectories = false } = {}) {
   if (typeof namespace !== 'string' || !namespace) throw new Error('invalid_cache_key')
   epochs.set(namespace, thumbnailCacheEpoch(namespace) + 1)
   channel?.postMessage({ namespace })
@@ -271,9 +252,41 @@ export async function clearThumbnailCache(namespace) {
     cursor.onsuccess = () => {
       const item = cursor.result
       if (!item) return
-      if (item.value.namespace === namespace && !['directory', 'guard'].includes(item.value.kind)) { images.delete(item.key); item.delete() }
+      if (item.value.namespace === namespace && item.value.kind !== 'guard' &&
+          (includeDirectories || item.value.kind !== 'directory')) { images.delete(item.key); item.delete() }
       item.continue()
     }
     await transactionDone(transaction)
+  } finally { db.close() }
+}
+
+// A denied item stays hidden even if an older encrypted directory write races
+// with the denial in another tab. The guard is scoped to the source namespace.
+export async function denyThumbnailCacheEntry(context, id, version) {
+  const key = await cacheKey(context, id, version), db = await openCache()
+  try {
+    const transaction = db.transaction(['images', 'metadata'], 'readwrite')
+    const images = transaction.objectStore('images'), metadata = transaction.objectStore('metadata')
+    const lookup = metadata.get(guardId(context.namespace))
+    lookup.onsuccess = () => {
+      try {
+        const guard = lookup.result ?? { id: guardId(context.namespace), namespace: context.namespace, kind: 'guard', generation: 0 }
+        const denied = Array.isArray(guard.denied) ? guard.denied : []
+        if (!denied.includes(key) && denied.length >= maxEntries) { transaction.abort(); return }
+        metadata.put({ ...guard, denied: [...new Set([...denied, key])] })
+        images.delete(key); metadata.delete(key)
+      } catch { try { transaction.abort() } catch {} }
+    }
+    await transactionDone(transaction)
+  } finally { db.close() }
+}
+
+export async function filterDeniedThumbnailCacheEntries(context, entries) {
+  const keys = await Promise.all(entries.map(entry => cacheKey(context, entry.cacheId, entry.cacheVersion)))
+  const db = await openCache()
+  try {
+    const guard = await requestResult(db.transaction('metadata', 'readonly').objectStore('metadata').get(guardId(context.namespace)))
+    const denied = new Set(Array.isArray(guard?.denied) ? guard.denied : [])
+    return entries.filter((entry, index) => !denied.has(keys[index]))
   } finally { db.close() }
 }

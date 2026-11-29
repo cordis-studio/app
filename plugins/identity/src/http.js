@@ -1,14 +1,28 @@
 import { IdentityError } from './errors.js'
-import { createOriginPolicy, originCookieName } from './origins.js'
 
 const passwordAttemptWindowMs = 60_000
 const attemptsPerIdentity = 10
 const maxTrackedAttempts = 4096
 const maxConcurrentAttempts = 2
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
 const bearerShape = /^Bearer ([^\s,]+)$/i
 
+function parseOrigin(origin) {
+  if (typeof origin !== 'string' || origin.trim() !== origin) {
+    throw new TypeError('Identity requires one canonical browser origin')
+  }
+  const url = new URL(origin)
+  const secure = url.protocol === 'https:'
+  const loopback = url.protocol === 'http:' && loopbackHosts.has(url.hostname)
+  if (!(secure || loopback) || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash) {
+    throw new TypeError('Identity requires an HTTPS origin or an explicit loopback HTTP origin')
+  }
+  return url
+}
+
 export function sessionCookieName(origin) {
-  return originCookieName(origin, 'session')
+  return parseOrigin(origin).protocol === 'https:' ? '__Host-cordiss-session' : 'cordiss-session'
 }
 
 export function readSessionCookie(request, cookieName) {
@@ -25,11 +39,9 @@ export function readSessionCookie(request, cookieName) {
   return value || null
 }
 
-export function createRequestAuthenticator(store, options = {}) {
-  const policy = options.originPolicy ?? createOriginPolicy(options)
+export function createRequestAuthenticator(store, { origin } = {}) {
+  const cookieName = sessionCookieName(origin)
   return function authenticate(request) {
-    const origin = policy.resolve(request)
-    if (!origin) return null
     const authorization = request?.headers?.authorization
     if (authorization !== undefined) {
       if (request.headersDistinct?.authorization?.length > 1) return null
@@ -37,8 +49,8 @@ export function createRequestAuthenticator(store, options = {}) {
       return token ? store.resolveApiKey(token) : null
     }
 
-    const token = readSessionCookie(request, sessionCookieName(origin))
-    return token ? store.resolveSession(token, origin) : null
+    const token = readSessionCookie(request, cookieName)
+    return token ? store.resolveSession(token) : null
   }
 }
 
@@ -119,10 +131,10 @@ function createPasswordLimiter() {
   }
 }
 
-export function createIdentityRoutes(store, options = {}) {
-  const { passkeys, oidc, verification, servicesForOrigin } = options
-  const policy = options.originPolicy ?? createOriginPolicy(options)
-  const services = origin => servicesForOrigin ? servicesForOrigin(origin) : { passkeys, oidc }
+export function createIdentityRoutes(store, { origin, passkeys, oidc, verification } = {}) {
+  const url = parseOrigin(origin)
+  const secure = url.protocol === 'https:'
+  const cookieName = sessionCookieName(origin)
   const limitPassword = createPasswordLimiter()
   const limitCeremony = createPasswordLimiter()
   const publicAccess = { public: true }
@@ -130,16 +142,9 @@ export function createIdentityRoutes(store, options = {}) {
 
   function sessionMutation(action) {
     return async ({ request, input, principal }) => {
-      const origin = policy.resolve(request)
-      if (!origin || request.headers.origin !== origin ||
-          (request.headersDistinct && request.headersDistinct.origin?.length !== 1)) {
-        return json(403, { error: 'origin_forbidden' })
-      }
-      if (principal?.credential?.kind === 'session' && !store.sessionMatchesOrigin(principal, origin)) {
-        return json(401, { error: 'unauthenticated' })
-      }
+      if (request.headers.origin !== url.origin) return json(403, { error: 'origin_forbidden' })
       try {
-        return await action(request, input, principal, origin)
+        return await action(request, input, principal)
       } catch (error) {
         return errorResult(error)
       }
@@ -149,10 +154,6 @@ export function createIdentityRoutes(store, options = {}) {
   function sessionRead(action) {
     return ({ principal, params, request }) => {
       try {
-        const origin = policy.resolve(request)
-        if (!origin || (principal?.credential?.kind === 'session' && !store.sessionMatchesOrigin(principal, origin))) {
-          return json(401, { error: 'unauthenticated' })
-        }
         return json(200, action(principal, params, request))
       } catch (error) {
         return errorResult(error)
@@ -163,12 +164,12 @@ export function createIdentityRoutes(store, options = {}) {
   function personalMutation(path, action, maxBodyBytes) {
     return {
       method: 'POST', path, access: sessionAccess, body: 'json', maxBodyBytes,
-      handle: sessionMutation(async (request, input, principal) => json(200, await action(principal, input, request))),
+      handle: sessionMutation(async (_request, input, principal) => json(200, await action(principal, input))),
     }
   }
 
   function usageOptions(request) {
-    const search = new URL(request.url, 'http://localhost').searchParams
+    const search = new URL(request.url, url.origin).searchParams
     if ([...search.keys()].some(key => !['cursor', 'limit'].includes(key)) ||
         search.getAll('cursor').length > 1 || search.getAll('limit').length > 1) {
       throw new IdentityError('invalid_query', 400)
@@ -180,7 +181,7 @@ export function createIdentityRoutes(store, options = {}) {
   }
 
   function credentialUsageOptions(request) {
-    const search = new URL(request.url, 'http://localhost').searchParams
+    const search = new URL(request.url, url.origin).searchParams
     const options = Object.create(null)
     for (const [key, value] of search) {
       if (!['cursor', 'limit', 'pluginId', 'model', 'from', 'until'].includes(key) || Object.hasOwn(options, key)) {
@@ -203,10 +204,10 @@ export function createIdentityRoutes(store, options = {}) {
     return options
   }
 
-  function signedIn(session, origin, additional = {}) {
+  function signedIn(session, additional = {}) {
     const maxAge = Math.max(0, Math.ceil((session.expiresAt - Date.now()) / 1000))
     return json(200, { principal: session.principal, profile: store.readProfile(session.principal, { summary: true }) }, {
-      'Set-Cookie': sessionCookie(sessionCookieName(origin), origin.startsWith('https:'), session.token, maxAge), ...additional,
+      'Set-Cookie': sessionCookie(cookieName, secure, session.token, maxAge), ...additional,
     })
   }
 
@@ -216,7 +217,6 @@ export function createIdentityRoutes(store, options = {}) {
 
   function startSso(request, principal, input, purpose) {
     return ceremony(async () => {
-      const { oidc } = services(policy.resolve(request))
       let binding
       if (purpose === 'link') binding = await limitPassword('subject:' + store.sessionBinding(principal).subjectId,
         'password_rate_limited', () => store.confirmPassword(principal, input?.currentPassword))
@@ -241,17 +241,13 @@ export function createIdentityRoutes(store, options = {}) {
       handle: sessionMutation(handle) }
   }
 
-  function securityOptions(principal, request) {
-    const { passkeys, oidc } = services(policy.resolve(request))
+  function securityOptions(principal) {
     const { subjectId } = store.sessionBinding(principal)
     return { passkeysSupported: passkeys.enabled, passkeys: passkeys.enabled ? passkeys.list(principal) : [],
       providers: oidc.providers(), connections: oidc.list(subjectId) }
   }
 
   async function redirectFromProvider(request) {
-    const origin = policy.resolve(request)
-    if (!origin) return json(403, { error: 'origin_forbidden' })
-    const { oidc } = services(origin)
     const result = await oidc.finish({ url: request.url, cookie: request.headers.cookie })
     const cookies = [oidc.clearCookie()]
     let outcome
@@ -268,8 +264,8 @@ export function createIdentityRoutes(store, options = {}) {
       outcome = result.error === 'sso_link_conflict' ? 'link-conflict' : result.error ? 'link-failed' : 'linked'
       destination = '/app/plugins/identity/me'
     } else if (!result.error) {
-      const session = store.loginWithSubject(result.subjectId, result.rememberDevice === true, origin)
-      if (session) cookies.unshift(signedIn(session, origin).headers['Set-Cookie'])
+      const session = store.loginWithSubject(result.subjectId, result.rememberDevice === true)
+      if (session) cookies.unshift(signedIn(session).headers['Set-Cookie'])
       outcome = session ? 'signed-in' : 'sign-in-failed'
     } else outcome = result.error === 'sso_not_linked' ? 'not-linked' : 'sign-in-failed'
     return json(303, undefined, {
@@ -285,7 +281,7 @@ export function createIdentityRoutes(store, options = {}) {
       path: 'login',
       access: publicAccess,
       body: 'json',
-      handle: sessionMutation(async (request, input, _principal, origin) => {
+      handle: sessionMutation(async (request, input) => {
         if (input === null || typeof input !== 'object' || Array.isArray(input) ||
             typeof input.username !== 'string' || typeof input.password !== 'string' ||
             (input.rememberDevice !== undefined && typeof input.rememberDevice !== 'boolean')) {
@@ -296,28 +292,25 @@ export function createIdentityRoutes(store, options = {}) {
           username: input.username,
           password: input.password,
           rememberDevice: input.rememberDevice === true,
-          sessionOrigin: origin,
         }))
         if (!session) return json(401, { error: 'invalid_credentials' })
-        return signedIn(session, origin)
+        return signedIn(session)
       }),
     },
     {
       method: 'POST',
       path: 'logout',
       access: { ...publicAccess, authenticate: 'optional' },
-      handle: sessionMutation((_request, _input, principal, origin) => {
+      handle: sessionMutation((_request, _input, principal) => {
         store.logout(principal)
-        return json(200, { ok: true }, { 'Set-Cookie': sessionCookie(sessionCookieName(origin), origin.startsWith('https:')) })
+        return json(200, { ok: true }, { 'Set-Cookie': sessionCookie(cookieName, secure) })
       }),
     },
     {
       method: 'GET',
       path: 'me',
       access: sessionAccess,
-      handle: ({ principal = null, request }) => !policy.resolve(request) ||
-        (principal?.credential?.kind === 'session' && !store.sessionMatchesOrigin(principal, policy.resolve(request)))
-        ? json(401, { error: 'unauthenticated' }) : json(200, { principal,
+      handle: ({ principal = null }) => json(200, { principal,
         ...(principal?.credential.kind === 'session' && { profile: store.readProfile(principal, { summary: true }) }),
       }),
     },
@@ -382,41 +375,35 @@ export function createIdentityRoutes(store, options = {}) {
       method: 'GET', path: 'me/login-history', access: sessionAccess,
       handle: sessionRead(principal => ({ entries: store.listLoginHistory(principal) })),
     },
-    ...((!servicesForOrigin && (!passkeys || !oidc)) || !verification ? [] : [
+    ...(!passkeys || !oidc || !verification ? [] : [
       {
         method: 'GET', path: 'login-options', access: publicAccess,
-        handle: ({ request }) => {
-          const origin = policy.resolve(request)
-          if (!origin) return json(403, { error: 'origin_forbidden' })
-          const { passkeys, oidc } = services(origin)
-          return json(200, { origin, passkeys: passkeys.enabled, providers: oidc.providers() })
-        },
+        handle: () => json(200, { origin: url.origin, passkeys: passkeys.enabled, providers: oidc.providers() }),
       },
-      { method: 'GET', path: 'me/security', access: sessionAccess, handle: sessionRead((principal, _params, request) => securityOptions(principal, request)) },
-      browserPost('passkeys/login/options', (request, input) => ceremony(async () => json(200, await services(policy.resolve(request)).passkeys.startLogin(input)), request), { guest: true }),
+      { method: 'GET', path: 'me/security', access: sessionAccess, handle: sessionRead(securityOptions) },
+      browserPost('passkeys/login/options', (request, input) => ceremony(async () => json(200, await passkeys.startLogin(input)), request), { guest: true }),
       browserPost('passkeys/login/finish', (request, input) => ceremony(async () => {
-        const origin = policy.resolve(request)
-        const session = await services(origin).passkeys.finishLogin(input)
+        const session = await passkeys.finishLogin(input)
         if (!session) throw new IdentityError('passkey_invalid', 401)
-        return signedIn(session, origin)
+        return signedIn(session)
       }, request), { guest: true, maxBodyBytes: 96 * 1024 }),
-      personalMutation('me/passkeys/options', async (principal, input, request) => {
+      personalMutation('me/passkeys/options', async (principal, input) => {
         await limitPassword('subject:' + store.sessionBinding(principal).subjectId, 'password_rate_limited',
           () => store.confirmPassword(principal, input?.currentPassword))
-        return services(policy.resolve(request)).passkeys.startRegistration(principal, { name: input?.name })
+        return passkeys.startRegistration(principal, { name: input?.name })
       }, 16 * 1024),
-      personalMutation('me/passkeys/finish', (principal, input, request) => services(policy.resolve(request)).passkeys.finishRegistration(principal, input), 96 * 1024),
-      personalMutation('me/passkeys/remove', (principal, input, request) => services(policy.resolve(request)).passkeys.remove(principal, input)),
+      personalMutation('me/passkeys/finish', passkeys.finishRegistration, 96 * 1024),
+      personalMutation('me/passkeys/remove', passkeys.remove),
       browserPost('sso/start', (request, input) => startSso(request, null, input, 'login'), { guest: true }),
       browserPost('me/sso/link', (request, input, principal) => startSso(request, principal, input, 'link')),
       { method: 'GET', path: 'sso/callback', access: publicAccess, handle: ({ request }) => redirectFromProvider(request) },
-      personalMutation('me/sso/unlink', (principal, input, request) => {
+      personalMutation('me/sso/unlink', (principal, input) => {
         const { subjectId, sessionId } = store.sessionBinding(principal)
-        return services(policy.resolve(request)).oidc.unlink({ subjectId, sessionDigest: sessionId, providerId: input?.providerId })
+        return oidc.unlink({ subjectId, sessionDigest: sessionId, providerId: input?.providerId })
       }),
-      personalMutation('verification/options', (principal, input, request) => {
+      personalMutation('verification/options', (principal, input) => {
         verification.pending(principal, input?.id)
-        const security = securityOptions(principal, request)
+        const security = securityOptions(principal)
         return { passkey: security.passkeys.length > 0, providers: security.connections }
       }),
       personalMutation('verification/status', (principal, input) => verification.status(principal, input?.id)),
@@ -424,14 +411,14 @@ export function createIdentityRoutes(store, options = {}) {
         verification.cancel(principal, input?.id)
         return { ok: true }
       }),
-      personalMutation('verification/passkey/options', (principal, input, request) => {
+      personalMutation('verification/passkey/options', (principal, input) => {
         verification.pending(principal, input?.id)
-        return services(policy.resolve(request)).passkeys.startVerification(principal, input.id)
+        return passkeys.startVerification(principal, input.id)
       }),
-      personalMutation('verification/passkey/finish', async (principal, input, request) => {
+      personalMutation('verification/passkey/finish', async (principal, input) => {
         verification.pending(principal, input?.id)
         const { ceremonyId, response } = input
-        await services(policy.resolve(request)).passkeys.finishVerification(principal, input.id, { ceremonyId, response })
+        await passkeys.finishVerification(principal, input.id, { ceremonyId, response })
         verification.approve(principal, input.id)
         return { verified: true }
       }, 96 * 1024),

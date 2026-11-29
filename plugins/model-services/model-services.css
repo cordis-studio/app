@@ -149,8 +149,6 @@
 .gateway-secret { display: flex; align-items: center; gap: 8px; margin-top: 14px; min-width: 0;
   padding: 4px 4px 4px 12px; background: var(--selected); border-radius: 8px; }
 .gateway-secret code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.gateway-revealed-credential { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.gateway-revealed-credential > input { flex: 1; }
 .gateway-copy { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .gateway-copy-status { color: var(--muted); font-size: .75rem; }
 .gateway-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }

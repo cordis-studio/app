@@ -1,11 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { requireVaultCrypto, vaultCryptoIssue } from './crypto.js'
-import { CHUNK_BYTES, MAX_FILE_BYTES } from './index-tree.js'
+import { CHUNK_BYTES } from './index-tree.js'
 
-// The managed object store accepts at most this many staged objects per transaction.
-const MAX_TRANSACTION_CHUNKS = 8192
-// Match the vault page's Blob-download fallback when no save picker exists.
-const MAX_FALLBACK_DOWNLOAD_BYTES = 64 * 1024 ** 2
 const COMMIT_TIMEOUT_MS = 20_000
 const mimeType = 'application/octet-stream'
 
@@ -37,26 +33,19 @@ function sourceNode(entry, parentId) {
   if (!Number.isSafeInteger(entry.size) || entry.size < 0 || (entry.kind === 'directory' && entry.size !== 0)) {
     throw fail('unsupported')
   }
-  if (entry.kind === 'file' && entry.size > MAX_FILE_BYTES) throw fail('limit')
   return { entry, modifiedAt, children: [], digest: null }
 }
 
-async function planTree(root, list, signal, largeFileDownloadAvailable) {
+async function planTree(root, list, signal) {
   const plan = sourceNode(root, root.parentId)
   const pending = [plan]
   const visited = new Set()
-  let chunks = 0
   while (pending.length) {
     signal.throwIfAborted()
     const node = pending.pop()
     if (visited.has(node.entry.id)) throw fail('unsupported')
     visited.add(node.entry.id)
-    if (node.entry.kind === 'file') {
-      if (!largeFileDownloadAvailable && node.entry.size > MAX_FALLBACK_DOWNLOAD_BYTES) throw fail('downloadLimit')
-      chunks += Math.ceil(node.entry.size / CHUNK_BYTES)
-      if (chunks > MAX_TRANSACTION_CHUNKS) throw fail('limit')
-      continue
-    }
+    if (node.entry.kind === 'file') continue
     const rows = await list(node.entry.id, signal)
     signal.throwIfAborted()
     if (!Array.isArray(rows)) throw fail('unsupported')
@@ -309,7 +298,7 @@ async function commitTrash(root, snapshot, trashSnapshot, checkAuthorization, si
 }
 
 export async function moveIntoVault({ context, layer, list, download, createSnapshot, trashSnapshot,
-  checkAuthorization, signal = new AbortController().signal, onCommit, largeFileDownloadAvailable = false }) {
+  checkAuthorization, signal = new AbortController().signal, onCommit }) {
   requireVaultCrypto()
   if (!transferSupported(context)) throw fail('unsupported')
   const active = new Set()
@@ -331,7 +320,7 @@ export async function moveIntoVault({ context, layer, list, download, createSnap
     if (result?.authorization !== 'locked-v1') throw fail('unsupported')
     if (typeof result?.snapshot !== 'string' || !/^[\w-]{43}$/.test(result.snapshot)) throw fail('failed')
     if (!sameSelectedEntry(result.entry, context)) throw fail('changed')
-    plan = await planTree(result.entry, list, signal, largeFileDownloadAvailable)
+    plan = await planTree(result.entry, list, signal)
     let saved
     try {
       saved = await layer.uploadTree(treeSources(plan, download, active), { signal })

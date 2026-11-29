@@ -84,8 +84,8 @@ function trashOwner({ principal, params, request }) {
   return 'user:' + principal.id
 }
 
-function trashMutation({ principal, request, trustedOrigin, lifecycle, reauthorize, verifyPrincipal }) {
-  if (!trustedOrigin || request.headersDistinct?.origin?.length !== 1 || request.headers.origin !== trustedOrigin) throw new ServiceError('forbidden')
+function trashMutation({ principal, request, origin, lifecycle, reauthorize, verifyPrincipal }) {
+  if (!origin || request.headers.origin !== origin) throw new ServiceError('forbidden')
   if (typeof reauthorize !== 'function') throw new ServiceError('unavailable')
   return {
     signal: AbortSignal.any([lifecycle, request.signal]),
@@ -183,7 +183,7 @@ function filenameHeader(name) {
   return "attachment; filename*=UTF-8''" + encoded
 }
 
-function createRoutesPlugin(name, service, routes, respond, verifyPrincipal, acquireLockedSession) {
+function createRoutesPlugin(name, service, routes, respond, verifyPrincipal, origin, acquireLockedSession) {
   if (!service || typeof respond !== 'function') {
     throw new TypeError('A host-bound service and response factory are required')
   }
@@ -197,7 +197,7 @@ function createRoutesPlugin(name, service, routes, respond, verifyPrincipal, acq
       for (const [path, options, handle] of routes) {
         ctx.platformRoutes.register(path, options, async (request, context) => {
           try {
-            return await handle({ ...context, request, lifecycle, service, respond, verifyPrincipal, acquireLockedSession })
+            return await handle({ ...context, request, lifecycle, service, respond, verifyPrincipal, origin, acquireLockedSession })
           } catch (error) {
             const status = error instanceof ServiceError ? statuses.get(error.code) : undefined
             return respond(status ?? 500, { error: status ? error.code : 'internal_error' })
@@ -265,9 +265,8 @@ const storageRoutes = [
       return respond(204)
     }],
   ['user/:namespaceId/transfer', { method: 'POST', permission: storagePermission, ...jsonOptions },
-    async ({ service, principal, params, request, input, trustedOrigin, lifecycle, reauthorize, verifyPrincipal }) => {
-      if (!trustedOrigin || (principal.credential?.kind === 'session' &&
-          (request.headersDistinct?.origin?.length !== 1 || request.headers.origin !== trustedOrigin))) {
+    async ({ service, principal, params, request, input, origin, lifecycle, reauthorize, verifyPrincipal }) => {
+      if (principal.credential?.kind === 'session' && (!origin || request.headers.origin !== origin)) {
         throw new ServiceError('forbidden')
       }
       if (typeof reauthorize !== 'function') throw new ServiceError('unavailable')
@@ -426,12 +425,12 @@ const taskRoutes = [
     }],
 ]
 
-export function createStorageRoutesPlugin({ respond, storage, verifyPrincipal, acquireLockedSession }) {
+export function createStorageRoutesPlugin({ respond, storage, verifyPrincipal, origin, acquireLockedSession }) {
   if (typeof verifyPrincipal !== 'function') throw new TypeError('The host principal verifier is required')
   if (acquireLockedSession !== undefined && typeof acquireLockedSession !== 'function') {
     throw new TypeError('The host locked session provider must be a function')
   }
-  return createRoutesPlugin('platform-storage-routes', storage, storageRoutes, respond, verifyPrincipal, acquireLockedSession)
+  return createRoutesPlugin('platform-storage-routes', storage, storageRoutes, respond, verifyPrincipal, origin, acquireLockedSession)
 }
 
 export function createTaskRoutesPlugin({ respond, tasks }) {

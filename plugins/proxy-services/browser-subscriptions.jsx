@@ -922,21 +922,8 @@ export function createProxySubscriptionPages({ React, ui, useTranslation }) {
       return () => controller.abort()
     }, [subscription.id])
     async function copy() {
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(result.url)
-          notify(t('copied'))
-          return
-        }
-      } catch { /* Use the selected input when browser clipboard access is denied. */ }
-      const input = field.current
-      if (!input) return
-      input.focus()
-      input.select()
-      let copied = false
-      try { copied = document.execCommand?.('copy') === true } catch {}
-      if (copied) notify(t('copied'))
-      else notify(t('copyFailed'), 'error')
+      try { await navigator.clipboard.writeText(result.url); notify(t('copied')) }
+      catch { field.current?.focus(); field.current?.select(); notify(t('copyFailed'), 'error') }
     }
     return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
       <DialogPanel title={t('link')} onCloseAutoFocus={restoreFocus(focus)} icon={<Link />} closeLabel={t('close')} description={t('linkHint')}

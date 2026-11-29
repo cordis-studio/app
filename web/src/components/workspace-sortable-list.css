@@ -1,0 +1,17 @@
+.workspace-sortable-list { min-width: 0; }
+.workspace-sortable-row { display: flex; align-items: center; min-width: 0; position: relative; border-radius: 7px; }
+.workspace-sortable-row > .list-entry,
+.workspace-sortable-row > .webdav-location-entry { flex: 1 1 auto; min-width: 0; }
+.workspace-sortable-row[data-sort-before]::before,
+.workspace-sortable-row[data-sort-after]::after { content: ''; position: absolute; z-index: 1; inset-inline: 4px; height: 2px; background: var(--accent); pointer-events: none; }
+.workspace-sortable-row[data-sort-before]::before { inset-block-start: 0; }
+.workspace-sortable-row[data-sort-after]::after { inset-block-end: 0; }
+.workspace-sortable-row[draggable='true'] > .list-entry,
+.workspace-sortable-row[draggable='true'] .webdav-location-entry > .list-entry {
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.workspace-sortable-row[data-sort-dragging] .list-entry,
+.workspace-sortable-row[draggable='true'] .list-entry:active { cursor: grabbing; }

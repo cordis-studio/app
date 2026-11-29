@@ -152,7 +152,6 @@ export function createCredentialViews({ React, Button, shared, icons, personal, 
     const { t } = useTranslation()
     const [copyStatus, setCopyStatus] = useState()
     const warning = useRef(null)
-    const secretInput = useRef(null)
     const subscription = secret.kind === 'url'
     useEffect(() => { warning.current?.focus() }, [])
     return h(Dialog, { open: true, onOpenChange: open => { if (!open) close() } },
@@ -160,25 +159,12 @@ export function createCredentialViews({ React, Button, shared, icons, personal, 
         closeLabel: t('close'), closeOnBackdrop: false,
         onCloseAutoFocus(event) { if (restoreFocus?.()) event.preventDefault() },
         footer: h(IconButton, { icon: 'Copy', onClick: async () => {
-          try {
-            if (typeof navigator.clipboard?.writeText === 'function') {
-              await navigator.clipboard.writeText(secret.value)
-              setCopyStatus('copied')
-              return
-            }
-          } catch { /* Try copying the selected existing field below. */ }
-          let copied = false
-          const input = secretInput.current
-          if (input) {
-            input.focus()
-            input.select()
-            try { copied = typeof document.execCommand === 'function' && document.execCommand('copy') === true } catch { /* Keep the selection for manual copying. */ }
-          }
-          setCopyStatus(copied ? 'copied' : 'copyCredentialFailed')
+          try { await navigator.clipboard.writeText(secret.value); setCopyStatus('copied') }
+          catch { setCopyStatus('copyCredentialFailed') }
         } }, t(subscription ? 'copySubscriptionLink' : 'copyKey')) },
         h('p', { className: 'cordiss-identity__hint', ref: warning, tabIndex: -1 },
           t(subscription ? 'subscriptionLinkHint' : 'saveKeyWarning')),
-        h('input', { ref: secretInput, className: 'cordiss-identity__token', 'aria-label': t(subscription ? 'subscriptionLink' : 'keyLabel'),
+        h('input', { className: 'cordiss-identity__token', 'aria-label': t(subscription ? 'subscriptionLink' : 'keyLabel'),
           type: 'text', value: secret.value, readOnly: true, spellCheck: false, autoComplete: 'off',
           onFocus: event => event.currentTarget.select() }),
         h(Feedback, { text: copyStatus && t(copyStatus), error: copyStatus === 'copyCredentialFailed' }),

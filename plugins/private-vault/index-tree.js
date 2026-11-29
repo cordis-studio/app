@@ -2,7 +2,9 @@ import { VaultError, randomId } from './crypto.js'
 import { isObjectId } from './protocol.js'
 
 export const CHUNK_BYTES = 1024 * 1024
-export const MAX_FILE_BYTES = 4 * 1024 ** 3
+// File sizes must be represented exactly by JavaScript numbers.
+export const MAX_FILE_BYTES = Number.MAX_SAFE_INTEGER
+export const DERIVED_CHUNKS = 'hkdf-sha256-v1'
 const MAX_NAME_BYTES = 1024
 const MAX_MIME_BYTES = 256
 const encoder = new TextEncoder()
@@ -22,14 +24,14 @@ export function requireEntryName(name) {
 
 function validFileMetadata(type, size, modifiedAt) {
   return typeof type === 'string' && type.length <= MAX_MIME_BYTES && /^[ -~]*$/.test(type) &&
-    Number.isSafeInteger(size) && size >= 0 && size <= MAX_FILE_BYTES && validTime(modifiedAt)
+    Number.isSafeInteger(size) && size >= 0 && validTime(modifiedAt)
 }
 
 function validTime(time) {
   return Number.isSafeInteger(time) && time >= 0 && time <= 8_640_000_000_000_000
 }
 
-export function publicMetadata({ chunks, ...entry }) {
+export function publicMetadata({ chunks, chunkScheme, ...entry }) {
   return entry
 }
 
@@ -43,13 +45,15 @@ export function createFile(file, parentId, legacyName = false) {
   if (!validName(name) || !validFileMetadata(type, size, modifiedAt) || typeof file?.slice !== 'function') {
     throw new VaultError('limit')
   }
-  return { id: randomId(), kind: 'file', name, parentId, type, size, modifiedAt, chunks: [] }
+  return { id: randomId(), kind: 'file', name, parentId, type, size, modifiedAt, chunkScheme: DERIVED_CHUNKS }
 }
 
 export function readTree(index) {
   const legacy = index?.version === 1
   const values = legacy ? index.files : index?.entries
-  if ((!legacy && index?.version !== 2) || !Array.isArray(values)) throw new VaultError('integrity')
+  if ((!legacy && index?.version !== 2 && index?.version !== 3) || !Array.isArray(values)) {
+    throw new VaultError('integrity')
+  }
   const byId = new Map()
   const byParent = new Map()
   const chunkIds = new Set()
@@ -63,13 +67,18 @@ export function readTree(index) {
 
     let entry = { id, kind, name, parentId, modifiedAt }
     if (kind === 'file') {
-      if (!validFileMetadata(type, size, modifiedAt) || !Array.isArray(chunks) ||
-          chunks.length !== Math.ceil(size / CHUNK_BYTES)) throw new VaultError('integrity')
-      for (const chunkId of chunks) {
-        if (!isObjectId(chunkId) || chunkIds.has(chunkId)) throw new VaultError('integrity')
-        chunkIds.add(chunkId)
+      if (!validFileMetadata(type, size, modifiedAt)) throw new VaultError('integrity')
+      if (index.version === 3 && value.chunkScheme === DERIVED_CHUNKS && chunks === undefined) {
+        entry = { ...entry, type, size, chunkScheme: DERIVED_CHUNKS }
+      } else {
+        if (value.chunkScheme !== undefined || !Array.isArray(chunks) ||
+            chunks.length !== Math.ceil(size / CHUNK_BYTES)) throw new VaultError('integrity')
+        for (const chunkId of chunks) {
+          if (!isObjectId(chunkId) || chunkIds.has(chunkId)) throw new VaultError('integrity')
+          chunkIds.add(chunkId)
+        }
+        entry = { ...entry, type, size, chunks }
       }
-      entry = { ...entry, type, size, chunks }
     } else if (kind !== 'directory' || !validEntryName(name)) {
       throw new VaultError('integrity')
     }
@@ -105,6 +114,9 @@ export function readTree(index) {
 }
 
 export function indexValue(entries) {
+  if (entries.some(entry => entry.kind === 'file' && entry.chunkScheme === DERIVED_CHUNKS)) {
+    return { version: 3, entries }
+  }
   if (entries.some(entry => entry.kind === 'directory')) return { version: 2, entries }
   // Keep the flat format readable by older clients whenever there is no hierarchy to represent.
   return { version: 1, files: entries.map(({ kind, parentId, ...file }) => file) }
@@ -156,14 +168,14 @@ export function subtree(tree, id) {
   if (!tree.byId.has(id)) throw new VaultError('missing')
   const pending = [tree.byId.get(id)]
   const removed = new Set()
-  const chunks = []
+  const files = []
   while (pending.length) {
     const entry = pending.pop()
     removed.add(entry.id)
     for (const child of tree.byParent.get(entry.id) ?? []) pending.push(child)
-    if (entry.kind === 'file') chunks.push(...entry.chunks)
+    if (entry.kind === 'file') files.push(entry)
   }
-  return { entries: tree.entries.filter(entry => !removed.has(entry.id)), chunks }
+  return { entries: tree.entries.filter(entry => !removed.has(entry.id)), files }
 }
 
 export function planImport(tree, parentId, sources) {

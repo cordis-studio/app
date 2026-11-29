@@ -1,5 +1,5 @@
 import './external-storage.css'
-import { remoteDownloadHref, remoteListing, remoteTrail } from './remote-workspace.js'
+import { remoteDownloadHref, remoteListing, remotePreviewHref, remoteTrail } from './remote-workspace.js'
 import { locationIcon } from './location-icons.jsx'
 import { sidebarLocationPresentation } from './location-labels.js'
 import { clearThumbnailCache, hasThumbnailCache, invalidateThumbnailNamespace, limitThumbnailWork, readDirectoryCache, readThumbnailCache, thumbnailCacheEpoch, thumbnailCacheLease,
@@ -36,6 +36,8 @@ export const externalStorageMessages = {
     connecting: '正在检查来源', importing: '正在传输文件', saving: '正在保存到个人文件',
     source_failed: '无法传输文件。请检查来源、文件是否完整和目标位置。',
     conflict: '目标位置已有同名文件', quota_exceeded: '可用存储容量不足',
+    pageNavigation: '目录分页', previousPage: '上一页', nextPage: '下一页', pageScope: '搜索和排序作用于当前页。',
+    sftpPolicyUnverified: '服务器限制尚未验证。', sftpPolicyExpired: '服务器核验已过期，请重新核验。',
   },
   en: {
     title: 'External storage', local: 'Local locations', remote: 'Locations', configured: 'Configured', readOnly: 'Read only',
@@ -58,6 +60,8 @@ export const externalStorageMessages = {
     connecting: 'Checking source', importing: 'Transferring file', saving: 'Saving to personal files',
     source_failed: 'Could not transfer the file. Check the source, file integrity and destination.',
     conflict: 'The destination already has a file with that name', quota_exceeded: 'Not enough storage available',
+    pageNavigation: 'Directory pages', previousPage: 'Previous page', nextPage: 'Next page', pageScope: 'Search and sorting apply to the current page.',
+    sftpPolicyUnverified: 'Server restrictions have not been verified.', sftpPolicyExpired: 'Server verification expired. Verify it again.',
   },
 }
 
@@ -220,9 +224,10 @@ export function createExternalStoragePage({ React, ui, icons, useSession, useWor
       lastCache.current = { source: current?.id, principal: principal?.id, cache: result.thumbnailCache }
       return result.thumbnailCache
     }, [current?.id, principal?.id])
-    const listFolder = useCallback(async (folder, signal) => {
+    const listFolder = useCallback(async (folder, signal, cursor) => {
       let result
-      try { result = await requestPlugin('external-storage', 'listing', { parameters: { source: current?.id, path: folder ?? '' }, signal }) }
+      try { result = await requestPlugin('external-storage', 'listing', { parameters: { source: current?.id, path: folder ?? '',
+        ...(current?.type === 'sftp' && cursor > 0 && { cursor }) }, signal }) }
       catch (error) {
         if ([401, 403, 404, 409].includes(error?.status) && lastCache.current?.source === current?.id &&
             lastCache.current?.principal === principal?.id && lastCache.current?.cache?.namespace) {
@@ -295,6 +300,8 @@ export function createExternalStoragePage({ React, ui, icons, useSession, useWor
         return blob
       }, signal)
     }, [current?.id, confirmLocal])
+    const previewHref = useCallback(entry => current?.id && entry?.capabilities?.preview === true ?
+      remotePreviewHref(current.id, entry) : undefined, [current?.id])
     const preview = useCallback(async (entry, signal) => {
       const response = await requestPlugin('external-storage', 'preview', { raw: true, parameters: { source: current.id, path: entry.id }, signal })
       const blob = await response.blob()
@@ -313,14 +320,17 @@ export function createExternalStoragePage({ React, ui, icons, useSession, useWor
     const sameRoot = current?.id === remoteRootSourceId && current?.type === remoteRootSourceType
     const adapter = useMemo(() => ({ type: current?.type ?? 'webdav', rootIcon: sameRoot && remoteRootIcon || locationIcon(current?.type),
       rootPresentation: current && { ...sidebarLocationPresentation(current), ariaDescribedBy: sameRoot ? remoteRootDescriptionId : undefined },
-      list: listFolder, cachedList, confirmLocal, downloadHref, thumbnail, preview,
+      list: listFolder, cachedList: current?.type === 'sftp' ? undefined : cachedList, confirmLocal, downloadHref, thumbnail, preview, previewHref,
+      ...(current?.type === 'sftp' && { paged: true, pageLabels: { navigation: t('pageNavigation'), previous: t('previousPage'),
+        next: t('nextPage'), scope: t('pageScope') } }),
       clearThumbnailCache: context => clearThumbnailCache(context.namespace),
       invalidateThumbnailCache: invalidateThumbnailNamespace,
       onSourceChange: observeSource,
-      truncatedLabel: t('limit'), errorLabels: { credentials_unavailable: t(current?.type === 'google-drive' ? 'unavailable' : 'credentials') } }),
-    [current?.type, current?.label, sameRoot, remoteRootIcon, remoteRootDescriptionId, listFolder, cachedList, confirmLocal, downloadHref, thumbnail, preview, observeSource, t])
-    const saveToFiles = useMemo(() => canImport ? { label: t('save'), icon: SaveIcon, run: saveFile } : undefined,
-      [canImport, saveFile, t])
+      truncatedLabel: t('limit'), errorLabels: { credentials_unavailable: t(current?.type === 'google-drive' ? 'unavailable' : 'credentials'),
+        sftp_policy_unverified: t('sftpPolicyUnverified'), sftp_policy_expired: t('sftpPolicyExpired') } }),
+    [current?.type, current?.label, sameRoot, remoteRootIcon, remoteRootDescriptionId, listFolder, cachedList, confirmLocal, downloadHref, thumbnail, preview, previewHref, observeSource, t])
+    const saveToFiles = useMemo(() => canImport && current?.type !== 'sftp' ? { label: t('save'), icon: SaveIcon, run: saveFile } : undefined,
+      [canImport, current?.type, saveFile, t])
     useEffect(() => {
       const changed = event => { if (event?.type !== 'cordiss:remote-cache-invalid') refreshSources() }
       return onSourceChange(changed)
@@ -366,11 +376,11 @@ export function createExternalStoragePage({ React, ui, icons, useSession, useWor
         <StatusMessage kind="error">{t('unavailable')}</StatusMessage>}
       {current && <FilePage location={current} initialTrail={pathTrail} onFolderNavigate={open}
         {...{ compact, renderToolbar, showHiddenFiles, setShowHiddenFiles, saveToFiles }} remoteAdapter={adapter}
-        toolbarAction={onSyncTasks && RefreshCw ? { label: t('syncTasks'), icon: RefreshCw, run: () => onSyncTasks(current.id) } : undefined}
+        toolbarAction={current.type !== 'sftp' && onSyncTasks && RefreshCw ? { label: t('syncTasks'), icon: RefreshCw, run: () => onSyncTasks(current.id) } : undefined}
         toolbarActions={onLocationDetail && Info ? [{ id: 'location-detail', label: t('locationDetail'), icon: Info,
           run: () => onLocationDetail(current.id) }] : undefined}
         fileMenuContributions={{ path: contributions?.path ?? [] }} />}
-      {current && <RemoteCapacity key={JSON.stringify([principal?.id, current.id])} source={current} principalId={principal?.id} />}
+      {current && current.type !== 'sftp' && <RemoteCapacity key={JSON.stringify([principal?.id, current.id])} source={current} principalId={principal?.id} />}
     </div>
   }
 

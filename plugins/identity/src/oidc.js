@@ -4,8 +4,7 @@ import {
   ClientSecretBasic, ClientSecretPost, customFetch, discovery, enableNonRepudiationChecks, None,
   randomNonce, randomPKCECodeVerifier, randomState,
 } from 'openid-client'
-import { readSessionCookie } from './http.js'
-import { originCookieName, parseOrigin } from './origins.js'
+import { readSessionCookie, sessionCookieName } from './http.js'
 import { IdentityError } from './errors.js'
 
 const callbackPath = '/v1/plugins/identity/sso/callback'
@@ -104,10 +103,10 @@ function readProviders(providers, webOrigin, environment) {
 }
 
 export function createOidcService({ sql, transaction, origin, providers = [], now = Date.now, environment = process.env }) {
-  const webOrigin = parseOrigin(origin)
-  const secure = webOrigin.protocol === 'https:'
+  const secure = sessionCookieName(origin).startsWith('__Host-')
+  const webOrigin = new URL(origin)
   const redirect = new URL(callbackPath, webOrigin.origin)
-  const cookieName = originCookieName(origin, 'oidc')
+  const cookieName = secure ? '__Host-cordiss-oidc' : 'cordiss-oidc'
   const configured = readProviders(providers, webOrigin, environment)
   const pending = new Map()
   if (configured.size && (typeof sql !== 'function' || typeof transaction !== 'function')) {
@@ -129,9 +128,9 @@ export function createOidcService({ sql, transaction, origin, providers = [], no
     const row = typeof subjectId === 'string' && typeof sessionDigest === 'string' &&
       digestShape.test(sessionDigest) && sql(`
         SELECT 1 FROM sessions JOIN subjects ON subjects.id = sessions.subject_id
-        WHERE sessions.digest = ? AND sessions.subject_id = ? AND sessions.expires_at > ? AND sessions.origin = ?
+        WHERE sessions.digest = ? AND sessions.subject_id = ? AND sessions.expires_at > ?
           AND subjects.kind = 'user' AND subjects.disabled = 0
-      `).get(sessionDigest, subjectId, now(), webOrigin.origin)
+      `).get(sessionDigest, subjectId, now())
     if (!row) throw new IdentityError('unauthenticated', 401)
   }
 

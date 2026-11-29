@@ -17,16 +17,6 @@ function useDefaultTranslation() {
   return fallback
 }
 
-function certificatePlatform(browser) {
-  const ua = browser?.userAgent ?? ''
-  const platform = browser?.userAgentData?.platform ?? browser?.platform ?? ''
-  if (/iPhone|iPad|iPod/i.test(ua) || /iPhone|iPad|iPod|iOS/i.test(platform) ||
-      (/Mac/i.test(platform) && Number(browser?.maxTouchPoints) > 1)) return 'ios'
-  if (/Android/i.test(ua) || /Android/i.test(platform)) return 'android'
-  if (/Windows/i.test(ua) || /Win/i.test(platform)) return 'windows'
-  if (/Macintosh|Mac OS/i.test(ua) || /Mac/i.test(platform)) return 'mac'
-}
-
 const capabilities = {
   subjects: 'identity:subjects:manage',
   groups: 'identity:groups:manage',
@@ -431,7 +421,7 @@ export function createIdentityViews({
       !canonical && (canUsePasskey || options?.providers?.length > 0) &&
         h('div', { className: 'cordiss-identity__login-methods' },
           canUsePasskey && h(ButtonWithIcon, { icon: 'Fingerprint', variant: 'outline',
-            disabled: action.pending, onClick: () => passkeyAvailable() && authenticate(async signal => {
+            disabled: action.pending, onClick: () => authenticate(async signal => {
               const { ceremonyId, options: challenge } = await personal.authentication('passkeys/login/options', {
                 rememberDevice: value.rememberDevice === true,
               }, signal)
@@ -450,132 +440,18 @@ export function createIdentityViews({
     )
   }
 
-  function CertificateGuide({ certificate, expanded = false }) {
+  function SignIn({ checked, unavailable, onRetry, logoutState }) {
     const { t } = useTranslation()
-    const [open, setOpen] = useState(false)
-    const [prepared, setPrepared] = useState(null)
-    const [downloadError, setDownloadError] = useState(false)
-    let downloadUrl
-    let httpsUrl
-    const fingerprint = certificate?.fingerprint
-    if (certificate?.downloadUrl === '/v1/system/https-certificate' &&
-        typeof fingerprint === 'string' && /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fingerprint)) {
-      const url = new URL(certificate.downloadUrl, location.origin)
-      if (url.origin === location.origin && !url.username && !url.password && !url.search && !url.hash &&
-          url.pathname === certificate.downloadUrl) downloadUrl = url.pathname
-    }
-    if (typeof certificate?.httpsUrl === 'string' && /^https:\/\/[\x21-\x7e]+$/i.test(certificate.httpsUrl) &&
-        !/[\\%?#]/.test(certificate.httpsUrl)) {
-      try {
-        const url = new URL(certificate.httpsUrl)
-        if (url.protocol === 'https:' && url.hostname && !url.username && !url.password && !url.search && !url.hash &&
-            url.pathname === '/' && url.origin === certificate.httpsUrl) httpsUrl = certificate.httpsUrl
-      } catch { /* Ignore malformed host metadata. */ }
-    }
-    useEffect(() => {
-      if (!downloadUrl || !(open || expanded)) return
-      const controller = new AbortController()
-      let objectUrl
-      setPrepared(null)
-      setDownloadError(false)
-      void (async () => { try {
-        const response = await fetch(downloadUrl, { signal: controller.signal, credentials: 'omit',
-          cache: 'no-store', redirect: 'error' })
-        const url = new URL(response.url)
-        if (!response.ok || url.origin !== location.origin || url.pathname !== downloadUrl || url.search || url.hash) throw new Error('Invalid certificate response')
-        const reader = response.body?.getReader()
-        if (!reader) throw new Error('Invalid certificate response')
-        const chunks = []
-        let size = 0
-        try {
-          while (true) {
-            const part = await reader.read()
-            if (part.done) break
-            size += part.value.byteLength
-            if (size > 256 * 1024) { await reader.cancel(); throw new Error('Invalid certificate response') }
-            chunks.push(part.value)
-          }
-        } finally { reader.releaseLock() }
-        if (controller.signal.aborted) return
-        if (!size) throw new Error('Invalid certificate response')
-        objectUrl = URL.createObjectURL(new Blob(chunks, { type: 'application/x-x509-ca-cert' }))
-        setPrepared({ source: downloadUrl, fingerprint, url: objectUrl })
-      } catch {
-        if (!controller.signal.aborted) setDownloadError(true)
-      } })()
-      return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl) }
-    }, [downloadUrl, fingerprint, open, expanded])
-    const readyUrl = prepared && prepared.source === downloadUrl && prepared.fingerprint === fingerprint ? prepared.url : undefined
-    const steps = [
-      { id: 'mac', prefix: 'macOS: ', key: 'certificateMac' },
-      { id: 'ios', prefix: 'iPhone / iPad: ', key: 'certificateIos' },
-      { id: 'windows', key: 'certificateWindows' },
-      { id: 'android', key: 'certificateAndroid' },
-      { id: 'other', key: 'certificateOther' },
-    ]
-    const preferred = certificatePlatform(globalThis.navigator)
-    const orderedSteps = preferred ? [...steps.filter(step => step.id === preferred), ...steps.filter(step => step.id !== preferred)] : steps
-    const content = h('div', { className: 'cordiss-identity__certificate-content' },
-        h('p', null, t('certificateFingerprintWarning')),
-        downloadUrl && h('p', { className: 'cordiss-identity__fingerprint' },
-          h('span', null, `${t('certificateFingerprint')}: `), h('code', null, fingerprint)),
-        h('p', null, t('certificateCompareFile')),
-        !downloadUrl || downloadError ? h(Feedback, { text: t('certificateUnavailable'), error: true })
-          : readyUrl ? h(Button, { asChild: true, variant: 'outline' },
-            h('a', { href: readyUrl, download: 'cordiss-ca.cer' }, t('downloadCertificate')))
-            : h(Button, { type: 'button', variant: 'outline', disabled: true }, t('downloadCertificate')),
-        h('p', null, t('certificateInstallHint')),
-        h('p', null, t('certificateBrowserTrust')),
-        h('ul', null, ...orderedSteps.map(step => h('li', { key: step.id },
-          step.prefix && h('strong', null, step.prefix), t(step.key)))),
-        httpsUrl && location.protocol === 'http:' && h('p', null, t('httpsAddressWarning')),
-        httpsUrl && h('a', { href: httpsUrl, className: 'cordiss-identity__canonical' }, t('openHttpsAddress')),
-      )
-    return expanded ? content : h('details', { className: 'cordiss-identity__certificate', onToggle(event) {
-      const next = event.currentTarget.open
-      if (!next) setPrepared(null)
-      setOpen(next)
-    } },
-      h('summary', null, t('installHttpsCertificate')), content)
-  }
-
-  function CertificateAction({ certificate }) {
-    const { t } = useTranslation()
-    const triggerRef = useRef(null)
-    if (![Dialog, DialogTrigger, DialogPanel].every(Boolean)) return null
-    const trigger = shared.ToolbarButton && icons.ShieldCheck
-      ? h(shared.ToolbarButton, { ref: triggerRef, icon: icons.ShieldCheck, label: t('installHttpsCertificate') })
-      : h(Button, { ref: triggerRef, type: 'button', variant: 'ghost', 'aria-label': t('installHttpsCertificate') },
-        panelIcon('ShieldCheck'), t('installHttpsCertificate'))
-    return h(Dialog, null,
-      h(DialogTrigger, { asChild: true }, trigger),
-      h(DialogPanel, { title: t('installHttpsCertificate'), icon: panelIcon('ShieldCheck'), closeLabel: t('close'), closeOnBackdrop: true,
-        onOpenAutoFocus(event) { if (typeof event.target?.focus === 'function') { event.preventDefault(); event.target.focus() } },
-        onCloseAutoFocus(event) { if (triggerRef.current?.isConnected) { event.preventDefault(); triggerRef.current.focus() } } },
-        h(CertificateGuide, { certificate, expanded: true })),
+    if (!checked) return h(Feedback, { text: t('loading') })
+    if (logoutState) return h('div', { className: 'cordiss-identity__editor' },
+      h(Feedback, { text: `${t('logout')} · ${t(logoutState === 'failed' ? 'failure' : 'loading')}`, error: logoutState === 'failed' }),
+      logoutState === 'failed' && h(ButtonWithIcon, { variant: 'outline', onClick: onRetry }, t('retry')),
     )
-  }
-
-  function HttpWorkspaceWarning() {
-    const { t } = useTranslation()
-    return location.protocol === 'http:' && h('div', { className: 'cordiss-identity__workspace-http-warning' }, t('httpWorkspaceWarning'))
-  }
-
-  function SignIn({ checked, unavailable, onRetry, logoutState, certificate }) {
-    const { t } = useTranslation()
-    const content = !checked ? h(Feedback, { text: t('loading') })
-      : logoutState ? h('div', { className: 'cordiss-identity__editor' },
-        h(Feedback, { text: `${t('logout')} · ${t(logoutState === 'failed' ? 'failure' : 'loading')}`, error: logoutState === 'failed' }),
-        logoutState === 'failed' && h(ButtonWithIcon, { variant: 'outline', onClick: onRetry }, t('retry')))
-        : unavailable ? h('div', { className: 'cordiss-identity__editor' },
-          h(Feedback, { text: t('offline'), error: true }),
-          h(ButtonWithIcon, { variant: 'outline', onClick: onRetry }, t('retry')))
-          : h(Login, { standalone: true })
-    return h(Fragment, null,
-      location.protocol === 'http:' && h('p', { className: 'cordiss-identity__http-warning' }, t('httpPasswordWarning')),
-      content,
-      h(CertificateGuide, { certificate }),
+    if (unavailable) return h('div', { className: 'cordiss-identity__editor' },
+      h(Feedback, { text: t('offline'), error: true }),
+      h(ButtonWithIcon, { variant: 'outline', onClick: onRetry }, t('retry')),
     )
+    return h(Login, { standalone: true })
   }
 
   function SubjectEditor({ record, groups, principal, save, action, cancel }) {
@@ -1470,7 +1346,6 @@ export function createIdentityViews({
           pending: action.pending, error: action.error,
           onSubmit: input => action.run(async signal => {
             if (!addPasskey) return personal.authentication('me/sso/link', { ...input, providerId: editor }, signal)
-            if (!passkeyAvailable()) throw new DOMException('Passkey unavailable for this origin', 'NotAllowedError')
             const { ceremonyId, options } = await personal.authentication('me/passkeys/options', input, signal)
             const response = await performPasskey('register', options, signal)
             await personal.authentication('me/passkeys/finish', { ceremonyId, response }, signal)
@@ -1504,10 +1379,10 @@ export function createIdentityViews({
         className: 'cordiss-identity__security-section', 'aria-labelledby': passkeyHeadingId,
       },
         h(SecurityHeading, { id: passkeyHeadingId, icon: 'Fingerprint', title: t('passkeys'), description: t('passkeyDescription'),
-          action: data.passkeysSupported && passkeyAvailable() && h(ButtonWithIcon, { icon: 'Plus', variant: 'outline', size: icons.Plus ? 'icon' : undefined,
+          action: passkeyAvailable() && h(ButtonWithIcon, { icon: 'Plus', variant: 'outline', size: icons.Plus ? 'icon' : undefined,
             title: t('addPasskey'), 'aria-label': t('addPasskey'), disabled: action.pending,
             'aria-haspopup': 'dialog', 'aria-expanded': addPasskey,
-            onClick: event => { if (passkeyAvailable()) begin(event, true) } }, icons.Plus ? null : t('addPasskey')),
+            onClick: event => begin(event, true) }, icons.Plus ? null : t('addPasskey')),
         }),
         data.passkeys.length === 0 && h('p', { className: 'cordiss-identity__hint' }, t('noPasskeys')),
         data.passkeys.length > 0 && h('ul', { className: 'cordiss-identity__security-list' }, ...data.passkeys.map(key =>
@@ -2071,7 +1946,7 @@ export function createIdentityViews({
     )
   }
 
-  return { IdentityPage, PersonalPage, PublicProfilePage, SignIn, CertificateAction, HttpWorkspaceWarning }
+  return { IdentityPage, PersonalPage, PublicProfilePage, SignIn }
 }
 
 export function createIdentityPage(options) {

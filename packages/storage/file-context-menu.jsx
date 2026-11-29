@@ -91,14 +91,14 @@ export function createFileContextMenu(React, ui) {
     }
   }
 
-  function FileContextMenu({ label, active, compact, onOpenChange, onRestoreFocus, trigger, children }) {
+  function FileContextMenu({ label, active, compact, onOpenChange, trigger, children }) {
     const focusOnClose = useRef(null)
     function rememberFocus() {
       focusOnClose.current = active?.source
     }
     function restoreFocus(event) {
       event.preventDefault()
-      if (onRestoreFocus?.() !== true && focusOnClose.current?.isConnected) focusOnClose.current.focus()
+      if (focusOnClose.current?.isConnected) focusOnClose.current.focus()
       focusOnClose.current = null
     }
     if (compact && Dialog && DialogContent && DialogTitle) {

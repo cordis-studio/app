@@ -1,6 +1,5 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { isDeepStrictEqual } from 'node:util'
@@ -8,8 +7,7 @@ import { Context, FiberState, Service } from 'cordis'
 import { isCredentialProviderRoute } from '@cordiss/plugin-sdk/host/server'
 import { isActionId, isBearerToken } from '@personal-platform/action-protocol'
 import { createActionPlatform } from './platform-actions.js'
-import { createWebHandler } from './web.js'
-import { bindRequestOrigin, canonicalOrigin, listenTrustedSocket, normalizeLoopbackOrigins, normalizeTrustedListeners } from './trusted-listeners.js'
+import { createWebHandler, isWorkspacePagePath } from './web.js'
 
 const pluginScope = Symbol('pluginScope')
 const pluginLease = Symbol('pluginLease')
@@ -29,9 +27,9 @@ const systemPaths = new Set(['/v1/actions', '/v1/actions/:id', '/v1/actions/:id/
   '/v1/system/health', '/v1/system/health/config', '/v1/system/inbox', '/v1/system/inbox/read',
   '/v1/system/inbox/announcements', '/v1/system/inbox/preferences', '/v1/system/inbox/mail',
   '/v1/system/inbox/alerts', '/v1/system/inbox/alerts/remove', '/v1/system/inbox/alerts/test', '/v1/system/preferences',
-  '/v1/system/dashboard/layout', '/v1/system/https-certificate', '/v1/system/https-certificate/info'])
+  '/v1/system/dashboard/layout'])
 const identityCallbackPath = '/v1/plugins/identity/sso/callback'
-const oidcCookies = /^(?:__Host-)?cordiss-oidc-[A-Za-z0-9_-]{22}=/
+const oidcCookies = /^(?:__Host-)?cordiss-oidc=/
 const pluginAssetsPath = '/_cordiss/plugins'
 const assetSegment = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const exposedRequestHeaders = ['content-type', 'content-length', 'origin', 'range', 'accept', 'x-upload-size',
@@ -113,9 +111,7 @@ async function sendResult(response, result) {
 }
 
 function createRoute(path, options, handler, { fiber, pluginId, credentialMode, browserOrigin, resolveAccess } = {}) {
-  const { method = 'GET', public: isPublic, permission, authenticate, body, maxBodyBytes, bearer, apiKeyHeader, googleApiKeyHeader, requireHttps, allowLoopbackHttp } = options
-  if ((requireHttps !== undefined && typeof requireHttps !== 'boolean') ||
-      (allowLoopbackHttp !== undefined && (allowLoopbackHttp !== true || requireHttps !== true))) throw new Error('Invalid HTTPS route policy')
+  const { method = 'GET', public: isPublic, permission, authenticate, body, maxBodyBytes, bearer, apiKeyHeader, googleApiKeyHeader } = options
   const protectedRoute = typeof permission === 'string' && permission.trim().length > 0
   const dynamicRoute = typeof resolveAccess === 'function' && permission === undefined
   const publicRoute = isPublic === true && permission === undefined && !dynamicRoute
@@ -151,7 +147,7 @@ function createRoute(path, options, handler, { fiber, pluginId, credentialMode, 
   return {
     path, method, tokens, permission, authenticate, jsonLimit, handler, fiber, pluginId,
     credentialMode, browserOrigin, resolveAccess, bearer: bearer === true, apiKeyHeader: apiKeyHeader === true,
-    googleApiKeyHeader: googleApiKeyHeader === true, requireHttps: requireHttps === true, allowLoopbackHttp: allowLoopbackHttp === true,
+    googleApiKeyHeader: googleApiKeyHeader === true,
   }
 }
 
@@ -255,9 +251,7 @@ function pluginRequest(request, signal, identityCallback = false, includeBearer 
     method: request.method,
     url: request.url,
     headers: Object.freeze(headers),
-    headersDistinct: Object.freeze(request.headersDistinct.origin
-      ? { origin: Object.freeze([...request.headersDistinct.origin]) } : {}),
-    remoteAddress: request.remoteAddress ?? request.socket.remoteAddress ?? '',
+    remoteAddress: request.socket.remoteAddress ?? '',
     signal,
     ...(includeBearer && { bearerToken: pluginBearer(request, includeApiKeyHeader, includeGoogleApiKeyHeader) }),
     body,
@@ -296,7 +290,7 @@ function onResponseAuditComplete(response, startedMonotonic, complete) {
   if (response.destroyed) onClose()
 }
 
-export async function createHost({ webRoot, pluginAssets, devPlugins, browserOrigin, trustedListeners, allowLoopbackSecureContext = false, loopbackOrigins, pluginState, inbox } = {}) {
+export async function createHost({ webRoot, pluginAssets, devPlugins, browserOrigin, pluginState, inbox } = {}) {
   if (pluginAssets !== undefined && typeof pluginAssets !== 'function') {
     throw new TypeError('Plugin assets handler must be a function')
   }
@@ -308,18 +302,9 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
   const routes = new Set()
   const mounted = new Map()
   const serveWeb = webRoot && createWebHandler(webRoot)
-  const socketListeners = trustedListeners === undefined ? undefined : normalizeTrustedListeners(trustedListeners)
-  if (typeof allowLoopbackSecureContext !== 'boolean' || (socketListeners && allowLoopbackSecureContext)) throw new TypeError('Invalid loopback development policy')
-  const devOrigins = normalizeLoopbackOrigins(loopbackOrigins, { origin: browserOrigin, trustedListeners: socketListeners, allowLoopbackSecureContext })
-  const bindings = new WeakMap()
-  const transports = new WeakMap()
-  const permittedTransport = (policy, request) => !policy.requireHttps || transports.get(request) === 'https' ||
-    (policy.allowLoopbackHttp && transports.get(request) === 'loopback-development')
-  const resolveRequestOrigin = request => bindings.get(request) ?? null
-  let devListener
-  let ready = false
-  const servers = []
-  const cleanups = []
+  const canonical = browserOrigin && new URL(browserOrigin)
+  const loopbackAlias = canonical?.protocol === 'http:' && canonical.hostname === 'localhost'
+    ? `127.0.0.1${canonical.port ? ':' + canonical.port : ''}` : undefined
   let listening
   let closing
 
@@ -431,9 +416,9 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
         return route.credentialMode ? actionAuthenticationRequired : { status: 401, error: 'unauthorized' }
       }
       onAuthenticated?.(principal)
-      if (principal.credential?.kind === 'session' && !['GET', 'HEAD', 'OPTIONS'].includes(request.method) &&
-          (!resolveRequestOrigin(request) || request.headersDistinct.origin?.length !== 1 ||
-            request.headers.origin !== resolveRequestOrigin(request))) return forbidden
+      if (credentialKind === 'session' &&
+          (!route.browserOrigin || request.headersDistinct.origin?.length !== 1 ||
+            request.headers.origin !== route.browserOrigin)) return forbidden
       if (credentialKind && !isActionPrincipal(principal)) return authorizationUnavailable
       const identity = captureIdentity(principal, credentialKind)
       if (expected && !isDeepStrictEqual(identity, expected)) return forbidden
@@ -503,10 +488,9 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
     const startedAt = Date.now()
     const startedMonotonic = process.hrtime.bigint()
     const path = request.url.split('?', 1)[0]
-    // Old proxy packages put a subscription credential in the path and declare no transport policy.
-    // Enforce this legacy endpoint before matching or extracting route parameters.
-    if ((path === '/v1/plugins/proxy-services/subscription' || path.startsWith('/v1/plugins/proxy-services/subscription/')) &&
-        !['https', 'loopback-development'].includes(transports.get(request))) return sendJson(response, 404, { error: 'not_found' })
+    if (serveWeb && loopbackAlias && isWorkspacePagePath(path) && request.method === 'GET' && request.headers.host === loopbackAlias) {
+      return sendResult(response, httpResponse(302, undefined, { Location: new URL(request.url, canonical).href }))
+    }
     if (devPlugins && (path === '/_cordiss/dev/plugins' || path === '/_cordiss/dev/result') &&
         await devPlugins(request, response, path)) return
     if (path === pluginAssetsPath || path.startsWith(pluginAssetsPath + '/')) {
@@ -555,10 +539,6 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
     const { route, params } = matching
     let access
     let policy
-    const trustedOrigin = resolveRequestOrigin(request)
-    if (!permittedTransport(route, request)) {
-      return sendJson(response, 404, { error: 'not_found' }, { Connection: 'close' })
-    }
     let auditStarted = false
     function auditAuthenticated(principal) {
       if (auditStarted || principal?.credential?.kind !== 'api-key') return
@@ -582,21 +562,8 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
         pluginId: route.pluginId,
         ...(route.path === '/v1/actions/:id' && { actionId: params.id }),
       }
-      if (policy && !permittedTransport(policy, request)) {
-        return sendJson(response, 404, { error: 'not_found' }, { Connection: 'close' })
-      }
       access = await authorizeRequest(request, route, policy, undefined, auditAuthenticated)
       if (access.error) return sendJson(response, access.status, { error: access.error }, access.headers)
-    }
-
-    let optionalAccess
-    if (route.authenticate === 'optional') {
-      optionalAccess = await authenticateOptional(request, auditAuthenticated)
-      if (optionalAccess.error) return sendJson(response, optionalAccess.status, { error: optionalAccess.error })
-      if (optionalAccess.principal?.credential?.kind === 'session' && !['GET', 'HEAD', 'OPTIONS'].includes(request.method) &&
-          (request.headersDistinct.origin?.length !== 1 || request.headers.origin !== trustedOrigin)) {
-        return sendJson(response, 403, { error: 'forbidden' }, { Connection: 'close' })
-      }
     }
 
     let input
@@ -610,6 +577,12 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
         access = await authorizeRequest(request, route, policy, access.identity, auditAuthenticated)
         if (access.error) return sendJson(response, access.status, { error: access.error }, access.headers)
       }
+    }
+
+    let optionalAccess
+    if (route.authenticate === 'optional') {
+      optionalAccess = await authenticateOptional(request, auditAuthenticated)
+      if (optionalAccess.error) return sendJson(response, optionalAccess.status, { error: optionalAccess.error })
     }
 
     if (!isActive(route) || policy?.isActive?.() === false) return sendJson(response, 404, { error: 'not_found' })
@@ -632,9 +605,8 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
         ? pluginRequest(request, signal, route.pluginId === 'identity' && route.path === identityCallbackPath && route.method === 'GET',
           route.bearer, route.apiKeyHeader, route.googleApiKeyHeader)
         : request
-      if (requestView !== request) { bindings.set(requestView, trustedOrigin); transports.set(requestView, transports.get(request) ?? null) }
       const auditCredential = pluginCredentialAudit(route, response, startedMonotonic)
-      const routeContext = {
+      return await sendResult(response, await route.handler(requestView, {
         principal: identityAccess?.principal ?? null,
         params,
         input,
@@ -642,44 +614,17 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
         signal,
         ...(auditCredential && { auditCredential }),
         ...(route.credentialMode && { checkPermission: access.checkPermission }),
-      }
-      Object.defineProperties(routeContext, {
-        trustedOrigin: { value: trustedOrigin, enumerable: true },
-        trustedTransport: { value: transports.get(request) ?? null, enumerable: true },
-      })
-      return await sendResult(response, await route.handler(requestView, routeContext))
+      }))
     })
   }
 
-  function createListenerServer(listener) {
-    const server = createServer((request, response) => {
-      if (!ready) return sendJson(response, 503, { error: 'unavailable' }, { Connection: 'close' })
-      const binding = bindRequestOrigin(request, listener())
-      if (!binding.origin) return sendJson(response, binding.status, { error: binding.status === 403 ? 'origin_forbidden' : 'untrusted_origin' }, { Connection: 'close' })
-      const { origin } = binding
-      const ipHeaders = request.headersDistinct['x-cordiss-client-ip']
-      const remoteAddress = socketListeners ? (ipHeaders?.length === 1 ? ipHeaders[0] : null) : request.socket.remoteAddress
-      if (socketListeners && (typeof remoteAddress !== 'string' || remoteAddress.length > 45 ||
-          remoteAddress.includes('%') || !isIP(remoteAddress))) {
-        return sendJson(response, 421, { error: 'untrusted_origin' }, { Connection: 'close' })
-      }
-      Object.defineProperty(request, 'remoteAddress', { value: remoteAddress ?? '', enumerable: false })
-      bindings.set(request, origin)
-      const peer = request.socket.remoteAddress
-      const url = new URL(origin)
-      const isDevelopmentLoopback = !socketListeners && allowLoopbackSecureContext &&
-        ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer) &&
-        ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-      transports.set(request, url.protocol === 'https:' ? 'https' : isDevelopmentLoopback ? 'loopback-development' : 'http')
-      handle(request, response).catch(() => {
-        if (response.destroyed) return
-        if (response.headersSent) response.destroy()
-        else sendJson(response, 500, { error: 'internal_error' })
-      })
+  const server = createServer((request, response) => {
+    handle(request, response).catch(() => {
+      if (response.destroyed) return
+      if (response.headersSent) response.destroy()
+      else sendJson(response, 500, { error: 'internal_error' })
     })
-    servers.push(server)
-    return server
-  }
+  })
 
   async function mountPlugin(id, plugin, config) {
     if (closing) throw new Error('Host is closing')
@@ -711,60 +656,25 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
 
   function listen(port = 3000, bindHost = '127.0.0.1') {
     if (closing) throw new Error('Host is closing')
-    if (socketListeners || !['127.0.0.1', '::1', '0.0.0.0', '::'].includes(bindHost)) throw new Error('Invalid HTTP listener')
-    const loopback = ['127.0.0.1', '::1'].includes(bindHost)
-    if (allowLoopbackSecureContext && !loopback) throw new Error('Loopback development policy requires a loopback listener')
-    if (!loopback && !browserOrigin) throw new Error('A non-loopback HTTP listener requires a configured origin')
-    if (devOrigins && (port === 0 || devOrigins.some(value => {
-      const hostname = new URL(value).hostname
-      return (bindHost === '127.0.0.1' && hostname === '[::1]') || (bindHost === '::1' && hostname === '127.0.0.1')
-    }))) throw new Error('Loopback origins must be reachable through the bound listener')
-    if (browserOrigin) {
-      const origin = canonicalOrigin(browserOrigin)
-      const url = new URL(origin)
-      if (url.protocol !== 'http:' || (allowLoopbackSecureContext && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) {
-        throw new Error('Invalid HTTP listener origin')
-      }
-    }
     listening ??= (async () => {
-      const server = createListenerServer(() => devListener)
       await once(server.listen({ host: bindHost, port }), 'listening')
-      const address = server.address()
-      const literal = address.family === 'IPv6' ? `[${address.address}]` : address.address
-      const origin = browserOrigin ?? `http://${literal}:${address.port}`
-      const origins = devOrigins ?? [origin]
-      if (origins.some(value => Number(new URL(value).port || 80) !== address.port)) throw new Error('Development origin port differs from listener')
-      devListener = Object.freeze({ origins })
-      ready = true
-      return address
-    })().catch(error => { listening = undefined; throw error })
+      return server.address()
+    })().catch(error => {
+      listening = undefined
+      throw error
+    })
     return listening
   }
-
-  function listenSockets() {
-    if (closing || !socketListeners) throw new Error('Trusted socket listeners are not configured')
-    listening ??= (async () => {
-      for (const listener of socketListeners) {
-        const server = createListenerServer(() => listener)
-        cleanups.push(await listenTrustedSocket(server, listener))
-      }
-      ready = true
-      return socketListeners.map(({ socketPath }) => socketPath)
-    })().catch(error => { listening = undefined; throw error })
-    return listening
-  }
-
-  function beginDrain() { ready = false }
 
   function close() {
-    beginDrain()
     closing ??= (async () => {
       try {
         await listening?.catch(() => {})
-        for (const server of servers) if (server.listening) {
-          await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+        if (server.listening) {
+          await new Promise((resolve, reject) => {
+            server.close(error => error ? reject(error) : resolve())
+          })
         }
-        for (const cleanup of cleanups.reverse()) await cleanup()
       } finally {
         await context.fiber.dispose()
       }
@@ -772,6 +682,6 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
     return closing
   }
 
-  return { context, getPluginId, registerSystemRoute, installActionRoutes, mountPlugin, listen, listenSockets, resolveRequestOrigin, beginDrain, close,
+  return { context, getPluginId, registerSystemRoute, installActionRoutes, mountPlugin, listen, close,
     ...(pluginState && { pluginState }), ...(inbox && { inbox }), respond: httpResponse }
 }

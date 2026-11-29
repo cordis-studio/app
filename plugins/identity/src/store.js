@@ -204,27 +204,19 @@ export function openIdentityStore({ databasePath, sessionTtlMs = day / 2 } = {})
     const credential = kind === 'api-key' ? platformAuthority.resolveDigest(platformApi, digest) : null
     if (kind === 'api-key' && !credential) return null
     const row = kind === 'session'
-      ? sql(`SELECT subjects.*, sessions.origin AS session_origin FROM sessions JOIN subjects ON sessions.subject_id = subjects.id
+      ? sql(`SELECT subjects.* FROM sessions JOIN subjects ON sessions.subject_id = subjects.id
              WHERE sessions.digest = ? AND sessions.expires_at > ? AND subjects.disabled = 0`).get(digest, Date.now())
       : sql(`SELECT subjects.*, api_keys.group_ids AS groups FROM api_keys JOIN subjects ON api_keys.subject_id = subjects.id
              WHERE api_keys.id = ? AND subjects.id = ? AND subjects.disabled = 0`).get(credential.id, credential.subjectId)
     if (!row) return null
     const groupCeiling = credential ? JSON.parse(row.groups) : undefined
     const principal = frozenPrincipal(subjectView(row, { activeOnly: true }), credential?.permissions, kind, groupCeiling)
-    issued.set(principal, { kind, digest, ...(kind === 'session' && { origin: row.session_origin }),
-      ...(credential && { keyId: credential.id }) })
+    issued.set(principal, { kind, digest, ...(credential && { keyId: credential.id }) })
     return principal
   }
 
-  function resolveSession(token, origin) {
-    const principal = resolveCredential('session', tokenDigest(token, sessionPrefix))
-    if (origin !== undefined && (!origin || issued.get(principal)?.origin !== origin)) return null
-    return principal
-  }
-
-  function sessionMatchesOrigin(principal, origin) {
-    return typeof origin === 'string' && issued.get(principal)?.kind === 'session' &&
-      issued.get(principal)?.origin === origin
+  function resolveSession(token) {
+    return resolveCredential('session', tokenDigest(token, sessionPrefix))
   }
 
   function resolveApiKey(token) {
@@ -496,7 +488,7 @@ export function openIdentityStore({ databasePath, sessionTtlMs = day / 2 } = {})
     })
   }
 
-  async function login({ username, password, rememberDevice = false, sessionOrigin = null }) {
+  async function login({ username, password, rememberDevice = false }) {
     if (typeof rememberDevice !== 'boolean') reject('invalid_input', 400)
     const candidate = validUsername(username) ? getUsername(username) : ''
     const row = sql("SELECT * FROM subjects WHERE username = ? AND kind = 'user' AND disabled = 0").get(candidate)
@@ -505,12 +497,12 @@ export function openIdentityStore({ databasePath, sessionTtlMs = day / 2 } = {})
     return transaction(db, () => {
       const current = sql('SELECT verifier, disabled FROM subjects WHERE id = ?').get(row.id)
       if (!current || current.disabled || current.verifier !== verifier) return null
-      return issueSession(row.id, 'password', rememberDevice, sessionOrigin)
+      return issueSession(row.id, 'password', rememberDevice)
     })
   }
 
-  function issueSession(subjectId, method, rememberDevice = false, sessionOrigin = null) {
-    if (typeof rememberDevice !== 'boolean' || (sessionOrigin !== null && typeof sessionOrigin !== 'string')) reject('invalid_input', 400)
+  function issueSession(subjectId, method, rememberDevice = false) {
+    if (typeof rememberDevice !== 'boolean') reject('invalid_input', 400)
     const row = sql("SELECT id FROM subjects WHERE id = ? AND kind = 'user' AND disabled = 0").get(subjectId)
     if (!row) return null
     const now = Date.now()
@@ -518,7 +510,7 @@ export function openIdentityStore({ databasePath, sessionTtlMs = day / 2 } = {})
     const token = newToken(sessionPrefix)
     const digest = tokenDigest(token, sessionPrefix)
     sql('DELETE FROM sessions WHERE expires_at <= ?').run(now)
-    sql('INSERT INTO sessions (digest, subject_id, expires_at, created_at, origin) VALUES (?, ?, ?, ?, ?)').run(digest, subjectId, expiresAt, now, sessionOrigin)
+    sql('INSERT INTO sessions (digest, subject_id, expires_at, created_at) VALUES (?, ?, ?, ?)').run(digest, subjectId, expiresAt, now)
     sql('INSERT INTO login_history (id, subject_id, occurred_at, method) VALUES (?, ?, ?, ?)').run(randomUUID(), subjectId, now, method)
     sql(`DELETE FROM login_history WHERE sequence IN (
            SELECT sequence FROM login_history WHERE subject_id = ?
@@ -1007,13 +999,13 @@ export function openIdentityStore({ databasePath, sessionTtlMs = day / 2 } = {})
 
   return {
     credentialCenter, personalCredentials,
-    resolveSession, sessionMatchesOrigin, resolveApiKey, refreshPrincipal, acquireLockedSession, readGroupIds, canReceiveNotice, canViewEligibleSubject, bootstrapAdministrator, login, logout,
+    resolveSession, resolveApiKey, refreshPrincipal, acquireLockedSession, readGroupIds, canReceiveNotice, canViewEligibleSubject, bootstrapAdministrator, login, logout,
     listSessions, revokeSession, revokeOtherSessions, listLoginHistory,
     sessionBinding, confirmPassword,
     useAuthentication(factory, options) {
       return factory({ ...options, sql, sessionBinding, issueSession, transaction: work => transaction(db, work) })
     },
-    loginWithSubject(id, rememberDevice = false, sessionOrigin = null) { return transaction(db, () => issueSession(id, 'sso', rememberDevice, sessionOrigin)) },
+    loginWithSubject(id, rememberDevice = false) { return transaction(db, () => issueSession(id, 'sso', rememberDevice)) },
     listSubjects, createSubject, updateSubject, deleteSubject, listGroups, createGroup, updateGroup,
     readProfile, updateProfile, readPublicProfile, readProfileVisibility, updateProfileVisibility,
     changePassword, listKeys, createKey, rotateKey, revokeKey,

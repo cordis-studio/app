@@ -1,13 +1,9 @@
-import { Readable, addAbortSignal } from 'node:stream'
+import { addAbortSignal } from 'node:stream'
 import { httpResponse } from '../../src/host.js'
-import { maximumMediaBytes, mediaFormat, mediaTypes } from './formats.js'
+import { mediaFormat } from './formats.js'
+import { createPhotoCatalog, PhotoCatalogError } from './photo-catalog.js'
 
 const entryId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
-const libraryLimit = 120
-const resumeLimit = 12
-const directoryLimit = 64
-const scanLimit = 6000
-const depthLimit = 12
 const allowedStatuses = new Map([
   ['unauthenticated', 401],
   ['forbidden', 403],
@@ -31,69 +27,6 @@ function queryOf(url, fields) {
   return filters
 }
 
-async function resumeMedia(storage, principal, signal, ids) {
-  const entries = []
-  for (const id of ids) {
-    signal.throwIfAborted()
-    try {
-      const { entry, stream } = await storage.read(principal, 'user:' + principal.id, id)
-      stream.destroy()
-      const format = mediaFormat(entry)
-      if (!format || format.kind === 'image' || entry.size > maximumMediaBytes) continue
-      entries.push({ id, name: entry.name, kind: entry.kind, updatedAt: entry.updatedAt, size: entry.size,
-        mediaType: format.kind, playable: true })
-    } catch (error) {
-      if (!['not_found', 'conflict'].includes(error?.code)) throw error
-    }
-  }
-  signal.throwIfAborted()
-  return { entries }
-}
-
-async function listMedia(storage, principal, signal, { q = '', type }) {
-  const namespace = 'user:' + principal.id
-  const directories = [{ id: null, path: [] }]
-  const seenIds = new Set()
-  const matches = []
-  const needle = q.trim().normalize('NFC').toLowerCase()
-  let seen = 0
-  let truncated = false
-  let next = 0
-  while (next < directories.length && seen < scanLimit) {
-    signal.throwIfAborted()
-    const { id, path } = directories[next++]
-    let entries
-    try {
-      entries = await storage.list(principal, namespace, { parentId: id })
-    } catch (error) {
-      if (id === null || !['not_found', 'conflict'].includes(error?.code)) throw error
-      truncated = true
-      continue
-    }
-    for (const entry of entries) {
-      if (seen >= scanLimit) {
-        truncated = true
-        break
-      }
-      seen++
-      if (seenIds.has(entry.id)) continue
-      seenIds.add(entry.id)
-      if (entry.kind === 'directory') {
-        if (directories.length >= directoryLimit || path.length >= depthLimit) truncated = true
-        else directories.push({ id: entry.id, path: [...path, entry.name] })
-        continue
-      }
-      const format = mediaFormat(entry)
-      if (!format || (type && type !== format.kind) || (needle && !entry.name.normalize('NFC').toLowerCase().includes(needle))) continue
-      const { id, parentId, name, kind, size, updatedAt } = entry
-      matches.push({ id, parentId, name, kind, size, updatedAt, path, mediaType: format.kind, playable: size <= maximumMediaBytes })
-    }
-  }
-  signal.throwIfAborted()
-  matches.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
-  return { entries: matches.slice(0, libraryLimit), truncated: truncated || next < directories.length || matches.length > libraryLimit }
-}
-
 function parseRange(value, size) {
   if (value === undefined) return { start: 0, end: size - 1, partial: false }
   const match = typeof value === 'string' && /^bytes=([0-9]{0,16})-([0-9]{0,16})$/i.exec(value.trim())
@@ -109,23 +42,11 @@ function parseRange(value, size) {
   return { start, end: Math.min(end, size - 1), partial: true }
 }
 
-function sliceStream(source, { start, end }) {
-  return Readable.from((async function* () {
-    let offset = 0
-    for await (const chunk of source) {
-      const from = Math.max(0, start - offset)
-      const to = Math.min(chunk.length, end + 1 - offset)
-      if (from < to) yield chunk.subarray(from, to)
-      offset += chunk.length
-      if (offset > end) break
-    }
-    if (offset <= end) throw new Error('Media stream ended prematurely')
-  })(), { objectMode: false })
-}
-
 async function mediaContent(storage, principal, signal, request, id, head) {
   if (!entryId.test(id) || !queryOf(request.url, [])) return reject('invalid_input')
-  const { entry, stream } = await storage.read(principal, 'user:' + principal.id, id)
+  const namespace = 'user:' + principal.id
+  const wantsRange = !head && request.headers.range !== undefined
+  let { entry, stream, version } = await storage.read(principal, namespace, id, wantsRange ? { includeVersion: true } : undefined)
   if (signal.aborted) {
     stream.destroy()
     signal.throwIfAborted()
@@ -135,14 +56,24 @@ async function mediaContent(storage, principal, signal, request, id, head) {
     stream.destroy()
     return reject('unsupported_media_type', 415)
   }
-  if (entry.size > maximumMediaBytes) {
-    stream.destroy()
-    return reject('payload_too_large', 413)
-  }
   const range = parseRange(head ? undefined : request.headers.range, entry.size)
   if (!range) {
     stream.destroy()
     return httpResponse(416, { error: 'range_not_satisfiable' }, { 'Content-Range': 'bytes */' + entry.size, 'Accept-Ranges': 'bytes' })
+  }
+  if (range.partial) {
+    stream.destroy()
+    if (!version || typeof version !== 'object') return reject('unavailable')
+    const selected = await storage.read(principal, namespace, id, { range: { start: range.start, end: range.end }, version })
+    if (signal.aborted || selected?.range?.start !== range.start || selected?.range?.end !== range.end ||
+        selected?.entry?.id !== entry.id || selected?.entry?.size !== entry.size || selected?.entry?.name !== entry.name ||
+        selected?.entry?.updatedAt !== entry.updatedAt || typeof selected?.stream?.destroy !== 'function') {
+      if (typeof selected?.stream?.destroy === 'function') selected.stream.destroy()
+      if (signal.aborted) signal.throwIfAborted()
+      return reject('conflict')
+    }
+    entry = selected.entry
+    stream = selected.stream
   }
   const headers = {
     'Content-Type': format.mime,
@@ -158,46 +89,124 @@ async function mediaContent(storage, principal, signal, request, id, head) {
     stream.destroy()
     return httpResponse(200, undefined, headers)
   }
-  const source = addAbortSignal(signal, stream)
-  const body = range.partial ? addAbortSignal(signal, sliceStream(source, range)) : source
-  return httpResponse(range.partial ? 206 : 200, body, headers)
+  return httpResponse(range.partial ? 206 : 200, addAbortSignal(signal, stream), headers)
 }
 
-export function createMediaPlugin(_options = {}) {
+export function createMediaPlugin({ origin, photoProvider } = {}) {
+  const photos = photoProvider ? createPhotoCatalog({ provider: photoProvider }) : null
   return {
     name: 'media',
-    inject: ['platformRoutes', 'platformStorage'],
+    inject: ['platformRoutes', 'platformStorage', 'platformActions'],
     apply(ctx) {
       const lifecycle = new AbortController()
-      ctx.effect(() => () => lifecycle.abort(), 'media request lifetime')
+      ctx.effect(() => () => { lifecycle.abort(); photos?.close() }, 'media request lifetime')
       function guarded(handler) {
-        return async (request, { principal, params, trustedOrigin }) => {
-          const origins = request.headersDistinct?.origin
-          const hasOrigin = origins !== undefined || request.headers.origin !== undefined
+        return async (request, { principal, params, reauthorize }) => {
           if (principal?.kind !== 'user' || principal.credential?.kind !== 'session' ||
-              !trustedOrigin || (hasOrigin && (origins?.length !== 1 || request.headers.origin !== trustedOrigin))) return reject('forbidden')
+              (origin && request.headers.origin && request.headers.origin !== origin)) return reject('forbidden')
           const signal = AbortSignal.any([lifecycle.signal, request.signal])
           try {
-            return await handler(ctx.platformStorage, principal, signal, request, params)
+            return await handler(ctx.platformStorage, principal, signal, request, params, reauthorize)
           } catch (error) {
             if (signal.aborted) return reject('unavailable')
+            if (error instanceof PhotoCatalogError) return reject(error.code, error.status)
             return allowedStatuses.has(error?.code) ? reject(error.code) : reject('unavailable')
           }
         }
       }
       const permission = 'storage:access'
-      ctx.platformRoutes.register('library', { permission }, guarded((storage, principal, signal, request) => {
-        const filters = queryOf(request.url, ['q', 'type'])
-        if (!filters || filters.q?.length > 100 || (filters.type !== undefined && !mediaTypes.includes(filters.type))) {
-          return reject('invalid_input')
-        }
-        return listMedia(storage, principal, signal, filters)
+      const cacheSourceSchema = { type: 'string', pattern: '^photo-[a-f0-9]{32}$' }
+      const object = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false })
+      const actionError = error => {
+        const code = error?.code === 'not_found' ? 'external_source_not_found' :
+          error?.code === 'conflict' ? 'external_source_conflict' : error?.code
+        const statuses = { forbidden: 403, invalid_input: 400, external_source_not_found: 404,
+          external_source_conflict: 409, sftp_policy_unverified: 503, sftp_policy_expired: 503, external_source_unavailable: 503 }
+        const mapped = Object.hasOwn(statuses, code) ? code : 'external_source_unavailable'
+        throw Object.assign(new Error(mapped), { code: mapped, status: statuses[mapped] })
+      }
+      ctx.platformActions.register('photo-cache-context', {
+        title: '相册缓存授权', description: '为当前用户的相册缓存提供本地加密上下文。',
+        permission, readOnly: true, exposeToAi: false,
+        inputSchema: object({ source: cacheSourceSchema }, []),
+        outputSchema: object({ sourceId: { anyOf: [cacheSourceSchema, { type: 'null' }] },
+          label: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          thumbnailCache: { anyOf: [object({ namespace: { type: 'string' }, key: { type: 'string' } }, ['namespace', 'key']), { type: 'null' }] },
+          invalidated: { type: 'array', maxItems: 256, items: object({ cacheId: { type: 'string' }, cacheVersion: { type: 'string' } }, ['cacheId', 'cacheVersion']) } },
+          ['sourceId', 'label', 'thumbnailCache', 'invalidated']),
+      }, async ({ input, principal, signal, reauthorize }) => {
+        if (principal?.kind !== 'user' || principal.credential?.kind !== 'session') actionError({ code: 'forbidden' })
+        try { return photos ? await photos.cacheContext({ principal, sourceId: input.source,
+          signal: AbortSignal.any([lifecycle.signal, signal]), reauthorize }) : { sourceId: null, label: null, thumbnailCache: null, invalidated: [] } }
+        catch (error) { actionError(error) }
+      })
+      ctx.platformActions.register('photo-cache-check', {
+        title: '检查相册缓存', description: '检查当前用户缓存照片是否仍可读取。',
+        permission, readOnly: true, exposeToAi: false,
+        inputSchema: object({ source: cacheSourceSchema, cacheRef: { type: 'string', pattern: '^[A-Za-z0-9_-]+$', maxLength: 6000 } }, ['source', 'cacheRef']),
+        outputSchema: object({ state: { type: 'string', enum: ['available', 'photo_changed', 'photo_unavailable', 'source_changed',
+          'cache_ref_expired', 'cache_ref_invalid', 'upstream_unavailable'] }, id: { type: 'string' }, previewUrl: { type: 'string' },
+          cacheId: { type: 'string' }, cacheVersion: { type: 'string' }, cacheRef: { type: 'string' } }, ['state']),
+      }, async ({ input, principal, signal, reauthorize }) => {
+        if (principal?.kind !== 'user' || principal.credential?.kind !== 'session') actionError({ code: 'forbidden' })
+        try { return photos ? await photos.checkCacheRef({ principal, sourceId: input.source, cacheRef: input.cacheRef,
+          signal: AbortSignal.any([lifecycle.signal, signal]), reauthorize }) : { state: 'upstream_unavailable' } }
+        catch (error) { actionError(error) }
+      })
+      ctx.platformRoutes.register('photo-sources', { permission }, guarded((_storage, principal, signal, request, _params, reauthorize) => {
+        if (!queryOf(request.url, [])) return reject('invalid_input')
+        return photos ? photos.sources({ principal, signal, reauthorize }) : { sources: [], canManageVirtual: false }
       }))
-      ctx.platformRoutes.register('resume', { permission }, guarded((storage, principal, signal, request) => {
-        const query = queryOf(request.url, ['ids'])
-        const ids = query?.ids?.split(',')
-        if (!ids?.length || ids.length > resumeLimit || !ids.every(id => entryId.test(id))) return reject('invalid_input')
-        return resumeMedia(storage, principal, signal, [...new Set(ids)])
+      ctx.platformRoutes.register('photo-directories', { permission }, guarded((_storage, principal, signal, request, _params, reauthorize) => {
+        const query = queryOf(request.url, ['source', 'directory', 'cursor', 'withPhotos'])
+        if (!query?.source || query.withPhotos !== undefined && (query.withPhotos !== '1' || query.cursor !== undefined)) return reject('invalid_input')
+        if (!photos) return reject('not_found')
+        const args = { principal, signal, sourceId: query.source, directory: query.directory, cursor: query.cursor, reauthorize }
+        return query.withPhotos ? photos.firstPage(args) : photos.directories(args)
+      }))
+      ctx.platformRoutes.register('photos', { permission }, guarded((_storage, principal, signal, request, _params, reauthorize) => {
+        const query = queryOf(request.url, ['source', 'directory', 'cursor', 'limit'])
+        if (!query?.source || query.limit !== undefined && !/^(?:[1-9]|[1-5][0-9]|60)$/.test(query.limit)) return reject('invalid_input')
+        return photos ? photos.page({ principal, signal, sourceId: query.source, directory: query.directory, cursor: query.cursor,
+          limit: query.limit === undefined ? 60 : Number(query.limit), reauthorize }) : reject('not_found')
+      }))
+      ctx.platformRoutes.register('photo-content', { permission }, guarded(async (_storage, principal, signal, request, _params, reauthorize) => {
+        const query = queryOf(request.url, ['source', 'id'])
+        if (!query?.source || !query.id) return reject('invalid_input')
+        if (!photos) return reject('not_found')
+        const image = await photos.open({ principal, signal, sourceId: query.source, imageId: query.id, reauthorize })
+        return httpResponse(200, image.body, { 'Content-Type': image.mime, 'Content-Disposition': 'inline',
+          'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
+          'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'no-store' })
+      }))
+      // Session-only shared-gallery entry points are separately authorized by
+      // the Host and can resolve virtual roots only, never ordinary sources.
+      const sharedPermission = 'media:virtual:session'
+      ctx.platformRoutes.register('shared-photo-sources', { permission: sharedPermission }, guarded((_storage, principal, signal, request, _params, reauthorize) => {
+        if (!queryOf(request.url, [])) return reject('invalid_input')
+        return photos ? photos.sources({ principal, signal, reauthorize, virtualOnly: true }) : { sources: [], canManageVirtual: false }
+      }))
+      ctx.platformRoutes.register('shared-photo-directories', { permission: sharedPermission }, guarded((_storage, principal, signal, request, _params, reauthorize) => {
+        const query = queryOf(request.url, ['source', 'directory', 'cursor', 'withPhotos'])
+        if (!query?.source || query.withPhotos !== undefined && (query.withPhotos !== '1' || query.cursor !== undefined)) return reject('invalid_input')
+        if (!photos) return reject('not_found')
+        const args = { principal, signal, sourceId: query.source, directory: query.directory, cursor: query.cursor, reauthorize, virtualOnly: true }
+        return query.withPhotos ? photos.firstPage(args) : photos.directories(args)
+      }))
+      ctx.platformRoutes.register('shared-photos', { permission: sharedPermission }, guarded((_storage, principal, signal, request, _params, reauthorize) => {
+        const query = queryOf(request.url, ['source', 'directory', 'cursor', 'limit'])
+        if (!query?.source || query.limit !== undefined && !/^(?:[1-9]|[1-5][0-9]|60)$/.test(query.limit)) return reject('invalid_input')
+        return photos ? photos.page({ principal, signal, sourceId: query.source, directory: query.directory, cursor: query.cursor,
+          limit: query.limit === undefined ? 60 : Number(query.limit), reauthorize, virtualOnly: true }) : reject('not_found')
+      }))
+      ctx.platformRoutes.register('shared-photo-content', { permission: sharedPermission }, guarded(async (_storage, principal, signal, request, _params, reauthorize) => {
+        const query = queryOf(request.url, ['source', 'id'])
+        if (!query?.source || !query.id) return reject('invalid_input')
+        if (!photos) return reject('not_found')
+        const image = await photos.open({ principal, signal, sourceId: query.source, imageId: query.id, reauthorize, virtualOnly: true })
+        return httpResponse(200, image.body, { 'Content-Type': image.mime, 'Content-Disposition': 'inline',
+          'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
+          'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'no-store' })
       }))
       for (const method of ['GET', 'HEAD']) {
         ctx.platformRoutes.register('content/:id', { permission, method }, guarded((storage, principal, signal, request, params) =>

@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http'
 import type { Component } from 'cordis'
 
 export type ServerDisposer = () => void | Promise<void>
@@ -6,7 +7,7 @@ export type RouteAccess = { public: true; permission?: never; bearer?: true; api
 export type RouteOptions = RouteAccess & (
   { method?: 'GET' | 'HEAD'; body?: never } |
   { method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'; body?: 'json' }
-) & { maxBodyBytes?: number; requireHttps?: boolean; allowLoopbackHttp?: true }
+) & { maxBodyBytes?: number }
 
 export interface RequestPrincipal {
   readonly id: string
@@ -17,8 +18,6 @@ export interface RequestPrincipal {
 
 export interface RouteRequestContext {
   readonly principal: RequestPrincipal | null
-  readonly trustedOrigin: string | null
-  readonly trustedTransport: 'https' | 'http' | 'loopback-development' | null
   readonly params: Readonly<Record<string, string | undefined>>
   readonly input: unknown
   readonly reauthorize: (() => Promise<boolean>) | undefined
@@ -26,18 +25,7 @@ export interface RouteRequestContext {
   readonly auditCredential?: (type: PluginCredentialType, id: string, operation: string) => boolean
 }
 
-export interface PluginRequest extends AsyncIterable<Uint8Array> {
-  readonly method: string | undefined
-  readonly url: string
-  readonly headers: Readonly<Record<string, string | undefined>>
-  readonly headersDistinct: Readonly<{ origin?: readonly string[] }>
-  readonly remoteAddress: string
-  readonly signal: AbortSignal
-  readonly bearerToken?: string | null
-  readonly body: AsyncIterable<Uint8Array>
-}
-
-export type RouteHandler = (request: PluginRequest, context: RouteRequestContext) => unknown
+export type RouteHandler = (request: IncomingMessage & { readonly bearerToken?: string | null; readonly signal: AbortSignal }, context: RouteRequestContext) => unknown
 
 export interface PluginState {
   read(): Record<string, unknown>
@@ -201,8 +189,6 @@ export type ActionSchema = Readonly<Record<string, unknown>> & { readonly type: 
 export interface ActionRegistration {
   readonly exposeToAi?: boolean
   readonly verification?: boolean
-  readonly requireHttps?: boolean
-  readonly allowLoopbackHttp?: boolean
   readonly permission: string
   readonly title: string
   readonly description: string
@@ -218,9 +204,6 @@ export interface PlatformActions {
     handler: (call: {
       readonly input: Input
       readonly principal: ActionPrincipal
-      readonly trustedOrigin: string | null
-      readonly trustedTransport: 'https' | 'http' | 'loopback-development' | null
-      readonly signal: AbortSignal
       readonly reauthorize?: () => Promise<boolean>
     }) => unknown,
   ): void

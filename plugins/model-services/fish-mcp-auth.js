@@ -17,19 +17,14 @@ function authState(root){
   return root.fishMcpAuth
 }
 function cleanFlows(root,now){const state=authState(root);state.flows=state.flows.filter(flow=>flow.expiresAt>now)}
-export function trustedFishAutomaticOrigin(origin,trustedTransport){
-  let url
-  try{url=new URL(origin)}catch{return false}
-  if(url.origin!==origin||url.username||url.password)return false
-  if(trustedTransport==='https')return url.protocol==='https:'
-  return trustedTransport==='loopback-development'&&url.protocol==='http:'&&
-    (url.hostname==='localhost'||url.hostname==='127.0.0.1'||url.hostname==='[::1]')
-}
-function callbackAddress(origin,mode,fail,trustedTransport){
+function callbackAddress(origin,mode,fail){
   if(mode==='manual')return MANUAL_REDIRECT
   if(mode!=='automatic')fail(400,'invalid_input')
-  if(!trustedFishAutomaticOrigin(origin,trustedTransport))fail(400,'invalid_origin')
-  return new URL(CALLBACK,origin).href
+  let url
+  try{url=new URL(origin)}catch{fail(400,'invalid_origin')}
+  const loopback=url.hostname==='localhost'||url.hostname==='127.0.0.1'||url.hostname==='[::1]'
+  if(url.origin!==origin||url.username||url.password||!(url.protocol==='https:'||url.protocol==='http:'&&loopback))fail(400,'invalid_origin')
+  return new URL(CALLBACK,url.origin).href
 }
 async function postJson(fetcher,path,body,signal,fail){
   let response
@@ -74,8 +69,8 @@ function callbackParts(value,redirect,fail){
 
 export function createFishMcpAuth({read,update,fetcher=fetch,fail,now=Date.now}){
   const refreshing=new Map()
-  async function start({origin,trustedTransport,mode,principalId,reauthorize,signal,sourceId}){
-    const redirect=callbackAddress(origin,mode,fail,trustedTransport)
+  async function start({origin,mode,principalId,reauthorize,signal,sourceId}){
+    const redirect=callbackAddress(origin,mode,fail)
     const existing=read(),existingAuth=authState(existing),current=now()
     const prior=sourceId===undefined?null:existing.upstreams.find(item=>item.id===sourceId&&item.provider==='fish-mcp')
     const priorConnection=prior&&existingAuth.connections.find(item=>item.id===prior.fishMcpConnectionId)
@@ -108,27 +103,24 @@ export function createFishMcpAuth({read,update,fetcher=fetch,fail,now=Date.now})
       scope:'mcp',state,code_challenge:challenge,code_challenge_method:'S256',resource:RESOURCE}))url.searchParams.set(name,value)
     return {flowId:handle,authorizationUrl:url.href,mode,redirectUri:redirect}
   }
-  function receive(callbackUrl,origin,trustedTransport){
-    if(typeof callbackUrl!=='string'||callbackUrl.length>4096||!trustedFishAutomaticOrigin(origin,trustedTransport))fail(400,'invalid_callback')
-    const url=new URL(callbackUrl,origin)
+  function receive(callbackUrl){
+    if(typeof callbackUrl!=='string'||callbackUrl.length>4096)fail(400,'invalid_callback')
+    const url=new URL(callbackUrl,'http://127.0.0.1')
     if(url.pathname!==CALLBACK)fail(400,'invalid_callback')
-    const expected=new URL(CALLBACK,origin).href
-    const parts=callbackParts(url.href,expected,fail)
+    const parts=callbackParts(url.href,'http://127.0.0.1'+CALLBACK,fail)
     update(root=>{cleanFlows(root,now());const flow=authState(root).flows.find(item=>safeEqual(item.stateHash,digest(parts.state)))
-      if(!flow||flow.status!=='waiting'||flow.redirect!==expected)fail(400,'invalid_callback')
+      if(!flow||flow.status!=='waiting')fail(400,'invalid_callback')
       if(parts.denied)flow.status='denied'
       else{flow.code=parts.code;flow.status='received'}})
     return {ok:true}
   }
-  async function finish({flowId,callbackUrl,principalId,reauthorize,signal,manualOnly=false}){
-    if(!/^[A-Za-z0-9_-]{43}$/.test(flowId??'')||callbackUrl!==undefined&&(typeof callbackUrl!=='string'||callbackUrl.length>4096)||
-      manualOnly&&callbackUrl===undefined)fail(400,'invalid_input')
+  async function finish({flowId,callbackUrl,principalId,reauthorize,signal}){
+    if(!/^[A-Za-z0-9_-]{43}$/.test(flowId??'')||callbackUrl!==undefined&&(typeof callbackUrl!=='string'||callbackUrl.length>4096))fail(400,'invalid_input')
     let claimed
     update(root=>{
       cleanFlows(root,now());const data=authState(root)
       const flow=data.flows.find(item=>safeEqual(item.handleHash,digest(flowId))&&item.ownerId===principalId)
       if(!flow)fail(404,'not_found')
-      if(manualOnly&&flow.redirect!==MANUAL_REDIRECT)fail(400,'invalid_callback')
       if(flow.status==='completed'){claimed={done:true,sourceId:flow.sourceId};return}
       if(flow.status==='denied'){claimed={denied:true};return}
       if(flow.status==='exchanging'||flow.status==='uncertain')fail(409,'oauth_outcome_uncertain')

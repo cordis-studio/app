@@ -4,13 +4,10 @@ import { fileURLToPath } from 'node:url'
 import { validateHostFileLocations } from './host-files.js'
 import { normalizeExternalSources } from '../plugins/external-storage/server.js'
 import { normalizeDownloadOrigins } from '../plugins/downloads/index.js'
-import { canonicalOrigin, normalizeOriginSettings } from './trusted-listeners.js'
-import { protectedConfigurationMatches } from './https-certificate.js'
 
 const projectData = fileURLToPath(new URL('../data/', import.meta.url))
 const configKeys = new Set(['port', 'origin', 'dataDirectory', 'quotas', 'device', 'plugins', 'pluginStore', 'pluginHmr', 'oidcProviders',
-  'hostFiles', 'externalStorage', 'downloadOrigins', 'bindHost', 'proxyDnsSocket', 'trustedListeners',
-  'passkeyOrigins', 'oidcOrigins', 'allowLoopbackSecureContext', 'loopbackOrigins', 'googleCallbackOrigin', 'httpsCertificate'])
+  'hostFiles', 'externalStorage', 'downloadOrigins', 'bindHost', 'proxyDnsSocket'])
 
 export const administratorPermissions = Object.freeze([
   'actions:discover', 'example:read', 'device:read', 'docker:read', 'docker:manage',
@@ -23,8 +20,7 @@ export const administratorPermissions = Object.freeze([
 
 export async function readConfiguration(env = process.env) {
   const file = env.CORDISS_SERVER_CONFIG && resolve(env.CORDISS_SERVER_CONFIG)
-  const raw = file ? await readFile(file, 'utf8') : '{}'
-  const config = JSON.parse(raw)
+  const config = file ? JSON.parse(await readFile(file, 'utf8')) : {}
   if (!config || typeof config !== 'object' || Array.isArray(config) ||
       Object.keys(config).some(key => !configKeys.has(key))) {
     throw new Error('Invalid CordisS configuration')
@@ -55,22 +51,11 @@ export async function readConfiguration(env = process.env) {
     throw new Error('OIDC providers must be configured as a list')
   }
 
-  const settings = normalizeOriginSettings({ origin: origin?.origin, trustedListeners: config.trustedListeners,
-    passkeyOrigins: config.passkeyOrigins, oidcOrigins: config.oidcOrigins, loopbackOrigins: config.loopbackOrigins,
-    allowLoopbackSecureContext: config.allowLoopbackSecureContext })
-  if (settings.trustedListeners && env.CORDISS_ORIGIN !== undefined && !settings.origins.includes(env.CORDISS_ORIGIN)) {
-    throw new Error('Configured origin is not a listener origin')
-  }
   return {
-    ...settings,
-    ...(config.httpsCertificate !== undefined && {
-      httpsCertificate: file && await protectedConfigurationMatches(file, raw) ? config.httpsCertificate : null,
-    }),
-    ...(config.googleCallbackOrigin !== undefined && { googleCallbackOrigin: canonicalOrigin(config.googleCallbackOrigin) }),
     port: Number(rawPort),
     bindHost,
     ...(proxyDnsSocket && { proxyDnsSocket }),
-    origin: settings.origin ?? (Number(rawPort) === 0 ? undefined : `http://localhost:${Number(rawPort)}`),
+    origin: origin?.origin ?? (Number(rawPort) === 0 ? undefined : `http://localhost:${Number(rawPort)}`),
     dataDirectory: resolve(env.CORDISS_DATA_DIR ?? config.dataDirectory ?? projectData),
     quotas: config.quotas,
     device: config.device,

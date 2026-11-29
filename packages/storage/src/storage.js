@@ -383,6 +383,9 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
 
   const reservations = new Set()
   const downloads = new Map()
+  // Version receipts remain process-local and are weakly held; they never
+  // expose blob identifiers and cannot outlive the consumer that holds one.
+  const readVersions = new WeakMap()
   const transferSnapshots = new Map()
   const emptyTrashSnapshots = new Map()
   const lifetime = new AbortController()
@@ -488,13 +491,13 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
     }
   }
 
-  function checkAvailableName(candidate, exceptId) {
+  function checkAvailableName(candidate, exceptId, exceptReservation) {
     const key = nameKey(candidate)
     for (const entry of entries.values()) {
       if (entry.id !== exceptId && nameKey(entry) === key) throw new ServiceError('conflict')
     }
     for (const reservation of reservations) {
-      if (nameKey(reservation) === key) throw new ServiceError('conflict')
+      if (reservation !== exceptReservation && nameKey(reservation) === key) throw new ServiceError('conflict')
     }
   }
 
@@ -510,7 +513,8 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
     if (!(body instanceof Readable) && typeof body?.[Symbol.asyncIterator] !== 'function') {
       throw new ServiceError('invalid_input')
     }
-    byteCount(size)
+    const unknownSize = size === undefined
+    if (!unknownSize) byteCount(size)
     if ((signal !== undefined && !(signal instanceof AbortSignal)) ||
         (refreshPrincipal !== undefined && typeof refreshPrincipal !== 'function')) {
       throw new ServiceError('invalid_input')
@@ -532,9 +536,9 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
         const target = existing ?? { scope, parentId, name: entryName(name) }
         checkFolder(entries, scope, target.parentId)
         checkAvailableName(target, existing?.id)
-        checkCapacity(scope, size)
+        checkCapacity(scope, unknownSize ? 0 : size)
         const record = {
-          scope, parentId: target.parentId, name: target.name, size,
+          scope, parentId: target.parentId, name: target.name, size: unknownSize ? 0 : size,
           id: existing?.id ?? randomUUID(), existing, controller, done: done.promise,
           owner,
         }
@@ -545,9 +549,28 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
       source?.removeListener('error', pendingError)
     }
 
-    let visible = false
+    let visible = false, reserveFailure
+    const stagedBody = unknownSize ? Readable.from((async function* () {
+      for await (const value of body) {
+        const chunk = typeof value === 'string' ? Buffer.from(value) : value
+        if (!(chunk instanceof Uint8Array)) throw new ServiceError('invalid_input')
+        try {
+          await serial(() => {
+            if (activeSignal.aborted || closing) throw new ServiceError('aborted')
+            if (!healthy || !reservations.has(reservation)) throw new ServiceError('unavailable')
+            checkCapacity(reservation.scope, chunk.byteLength)
+            reservation.size += chunk.byteLength
+          })
+        } catch (error) { reserveFailure = error; throw error }
+        yield chunk
+      }
+    })()) : body
     try {
-      await driver.stage(blobId, body, size, activeSignal)
+      const stagedBytes = await driver.stage(blobId, stagedBody, size, activeSignal)
+      if (unknownSize) {
+        if (!Number.isSafeInteger(stagedBytes) || stagedBytes !== reservation.size) throw new ServiceError('io_error')
+        size = stagedBytes
+      }
       return await serial(async () => {
         if (activeSignal.aborted || closing) throw new ServiceError('aborted')
         if (!healthy) throw new ServiceError('unavailable')
@@ -573,6 +596,7 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
       })
     } catch (error) {
       if (!visible && activeSignal.aborted) throw new ServiceError('aborted')
+      if (reserveFailure instanceof ServiceError) throw reserveFailure
       if (error instanceof ServiceError) throw error
       throw new ServiceError('io_error')
     } finally {
@@ -749,6 +773,107 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
         }
       }
     })
+  }
+
+  // Stream a validated tree into private staging. Reserve the destination
+  // name and each file's quota before writing; publish the index only after
+  // every item, archive check, and final authorization succeeds.
+  async function writeTreeStream(principal, namespace, {
+    parentId = null, name, items, signal, refreshPrincipal, onProgress,
+  } = {}) {
+    const rootName = entryName(name)
+    if (!items || typeof items[Symbol.asyncIterator] !== 'function' ||
+        (signal !== undefined && !(signal instanceof AbortSignal)) ||
+        (refreshPrincipal !== undefined && typeof refreshPrincipal !== 'function') ||
+        (onProgress !== undefined && typeof onProgress !== 'function')) throw new ServiceError('invalid_input')
+    const controller = new AbortController(), done = Promise.withResolvers()
+    const activeSignal = signal ? AbortSignal.any([signal, lifetime.signal, controller.signal]) : AbortSignal.any([lifetime.signal, controller.signal])
+    const owner = identityOf(principal)
+    const reservation = await perform(principal, namespace, 'storage:write', scope => {
+      if (scope !== `user:${principal.id}` || principal.kind !== 'user' || activeSignal.aborted) throw new ServiceError('forbidden')
+      checkFolder(entries, scope, parentId)
+      const root = directoryEntry(scope, parentId, rootName)
+      checkAvailableName(root)
+      const record = { scope, parentId, name: rootName, id: root.id, root, size: 0, controller, done: done.promise, owner }
+      reservations.add(record)
+      return record
+    })
+    const staged = [], ready = [], paths = new Set()
+    let visible = false, finished = false, iterator
+    const aborted = Promise.withResolvers()
+    const listener = addAbortListener(activeSignal, () => aborted.reject(new ServiceError('aborted')))
+    aborted.promise.catch(() => {})
+    async function assertPermission() {
+      if (activeSignal.aborted) throw new ServiceError('aborted')
+      if (refreshPrincipal) await verifyCommitPermission(refreshPrincipal, owner, reservation.scope, activeSignal)
+    }
+    try {
+      await assertPermission()
+      iterator = items[Symbol.asyncIterator]()
+      if (!iterator || typeof iterator.next !== 'function') throw new ServiceError('invalid_input')
+      for (;;) {
+        const step = await Promise.race([Promise.resolve().then(() => iterator.next()), aborted.promise])
+        if (!step || typeof step !== 'object') throw new ServiceError('invalid_input')
+        if (step.done) { finished = true; break }
+        const item = step.value
+        if (ready.length >= maxTreeEntries || !Array.isArray(item?.path) || item.path.length < 1 || item.path.length > maxTreeDepth ||
+            (item.kind !== 'directory' && item.kind !== 'file') ||
+            (item.updatedAt !== undefined && (typeof item.updatedAt !== 'string' || !Number.isFinite(Date.parse(item.updatedAt))))) {
+          throw new ServiceError('invalid_input')
+        }
+        const path = item.path.map(entryName), key = path.join('/')
+        if (paths.has(key)) throw new ServiceError('invalid_input')
+        paths.add(key)
+        let blobId = null, size = 0
+        if (item.kind === 'file') {
+          size = byteCount(item.size)
+          if (!(item.body instanceof Readable) && typeof item.body?.[Symbol.asyncIterator] !== 'function') throw new ServiceError('invalid_input')
+          await serial(() => {
+            if (activeSignal.aborted || closing) throw new ServiceError('aborted')
+            if (!healthy || !reservations.has(reservation)) throw new ServiceError('unavailable')
+            checkCapacity(reservation.scope, size)
+            reservation.size += size
+          })
+          blobId = randomUUID(); staged.push(blobId)
+          await driver.stage(blobId, item.body, size, activeSignal)
+        } else if (item.body !== undefined || item.size !== undefined) throw new ServiceError('invalid_input')
+        ready.push({ path, key, kind: item.kind, size, blobId, updatedAt: item.updatedAt })
+        if (onProgress && ready.length % 25 === 0) await onProgress(ready.length)
+      }
+      if (onProgress) await onProgress(ready.length, ready.length)
+      return await serial(async () => {
+        await assertPermission()
+        if (closing || !healthy) throw new ServiceError('unavailable')
+        checkFolder(entries, reservation.scope, parentId)
+        checkAvailableName(reservation.root, undefined, reservation)
+        const next = new Map(entries).set(reservation.root.id, reservation.root)
+        const folders = new Map([['', reservation.root.id]])
+        for (const item of ready.sort((left, right) => left.path.length - right.path.length)) {
+          const destination = folders.get(item.path.slice(0, -1).join('/'))
+          if (!destination) throw new ServiceError('invalid_input')
+          const entry = directoryEntry(reservation.scope, destination, item.path.at(-1))
+          if (item.updatedAt) entry.updatedAt = item.updatedAt
+          if (item.kind === 'directory') folders.set(item.key, entry.id)
+          else { entry.kind = 'file'; entry.size = item.size; entry.blobId = item.blobId }
+          next.set(entry.id, entry)
+        }
+        const durable = await commitTreeEntries(next, staged, assertPermission, activeSignal)
+        visible = true
+        if (!durable) throw new ServiceError('unavailable')
+        return publicEntry(reservation.root)
+      })
+    } catch (error) {
+      if (!visible && activeSignal.aborted) throw new ServiceError('aborted')
+      throw error
+    } finally {
+      listener[Symbol.dispose]()
+      if (!finished) {
+        try { Promise.resolve(iterator?.return?.()).catch(() => {}) } catch {}
+      }
+      if (!visible) for (const id of staged) await driver.discardUncommitted(id)
+      await serial(() => { reservations.delete(reservation) })
+      done.resolve()
+    }
   }
 
   function getTrash(scope, id) {
@@ -1126,6 +1251,7 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
     },
 
     writeTree,
+    writeTreeStream,
 
     createTransferSnapshot,
 
@@ -1142,13 +1268,43 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
       return upload(principal, namespace, input, id)
     },
 
-    read(principal, namespace, id) {
+    read(principal, namespace, id, options = {}) {
+      if (!options || typeof options !== 'object' || Array.isArray(options)) {
+        return Promise.reject(new ServiceError('invalid_input'))
+      }
+      const { range, version: receipt, includeVersion } = options
+      if (![undefined, true, false].includes(includeVersion) ||
+          (range !== undefined && (!range || typeof range !== 'object' || Array.isArray(range))) ||
+          (range !== undefined && (!receipt || typeof receipt !== 'object')) ||
+          (range === undefined && receipt !== undefined)) return Promise.reject(new ServiceError('invalid_input'))
+      const requestedRange = range === undefined ? undefined : { start: range.start, end: range.end }
+      if (requestedRange && (!Number.isSafeInteger(requestedRange.start) || !Number.isSafeInteger(requestedRange.end) ||
+          requestedRange.start < 0 || requestedRange.end < requestedRange.start)) return Promise.reject(new ServiceError('invalid_input'))
       return perform(principal, namespace, 'storage:read', async scope => {
         const entry = findEntry(entries, scope, id)
         if (entry.kind !== 'file') throw new ServiceError('conflict')
-        const { stream, done } = await driver.readBlob(entry.blobId, entry.size)
+        const version = requestedRange && readVersions.get(receipt)
+        if (requestedRange && (!version || version.scope !== scope || version.id !== entry.id ||
+            version.blobId !== entry.blobId || version.size !== entry.size || version.name !== entry.name ||
+            version.parentId !== entry.parentId || version.updatedAt !== entry.updatedAt)) throw new ServiceError('conflict')
+        if (requestedRange && requestedRange.end >= entry.size) throw new ServiceError('invalid_input')
+        if (requestedRange && driver.rangeReadContractVersion !== 1) throw new ServiceError('unavailable')
+        const opened = await driver.readBlob(entry.blobId, entry.size, requestedRange)
+        const { stream, done } = opened
+        if (requestedRange && (opened.range?.start !== requestedRange.start || opened.range?.end !== requestedRange.end)) {
+          stream.destroy()
+          throw new ServiceError('unavailable')
+        }
         downloads.set(stream, done.then(() => downloads.delete(stream)))
-        return { entry: publicEntry(entry), stream }
+        const result = { entry: publicEntry(entry), stream }
+        if (includeVersion) {
+          const receipt = Object.freeze({})
+          readVersions.set(receipt, { scope, id: entry.id, blobId: entry.blobId, size: entry.size,
+            name: entry.name, parentId: entry.parentId, updatedAt: entry.updatedAt })
+          result.version = receipt
+        }
+        if (requestedRange) result.range = { start: requestedRange.start, end: requestedRange.end }
+        return result
       })
     },
 

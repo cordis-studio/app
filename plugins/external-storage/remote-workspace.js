@@ -1,5 +1,4 @@
-import { imageMimeByName, previewByteLimit, thumbnailByteLimit } from './image-types.js'
-import { maxDownloadBytes } from './transfer-limits.js'
+import { imageMimeByName, thumbnailByteLimit } from './image-types.js'
 
 function segmentName(source, segment) {
   if (source?.type !== 'google-drive' || !segment.startsWith('gd-')) return segment
@@ -23,20 +22,24 @@ export function remoteListing(source, parent, listing) {
     const segment = entry.pathSegment ?? (source.type === 'google-drive' ? null : entry.name)
     if (typeof entry.name !== 'string' || !['file', 'directory'].includes(entry.kind) ||
         typeof segment !== 'string' || !segment || segment.includes('/')) throw new TypeError('Invalid remote entry')
-    const download = entry.kind === 'file' && (source.type === 'google-drive' ? entry.capabilities?.download === true :
-      source.type !== 'webdav' || entry.capabilities?.download !== false &&
-        !(Number.isSafeInteger(entry.size) && entry.size > maxDownloadBytes))
+    const download = entry.kind === 'file' && (source.type === 'sftp' || source.type === 'google-drive' ? entry.capabilities?.download === true :
+      source.type !== 'webdav' || entry.capabilities?.download !== false)
     const id = parent ? `${parent}/${segment}` : segment
-    const isDavImage = source.type !== 'google-drive' && entry.kind === 'file' && Boolean(imageMimeByName(entry.name)) &&
-      Number.isSafeInteger(entry.size) && entry.size >= 0
-    const thumbnail = source.type === 'google-drive' ? entry.capabilities?.thumbnail === true : isDavImage && entry.size <= thumbnailByteLimit
-    const preview = source.type === 'google-drive' ? entry.capabilities?.preview === true : isDavImage && entry.size <= previewByteLimit
+    const isDavImage = source.type === 'webdav' && entry.kind === 'file' && Boolean(imageMimeByName(entry.name))
+    const thumbnail = source.type === 'google-drive' ? entry.capabilities?.thumbnail === true : isDavImage &&
+      Number.isSafeInteger(entry.size) && entry.size >= 0 && entry.size <= thumbnailByteLimit
+    const preview = source.type === 'google-drive' ? entry.capabilities?.preview === true : isDavImage
     return { ...entry, id, segment, ...(source.type !== 'google-drive' && entry.cacheVersion && { cacheId: id }),
       capabilities: { download, thumbnail, preview } }
   })
-  return { entries, capabilities: {}, truncated: listing.truncated === true, thumbnailCache: listing.thumbnailCache }
+  return { entries, capabilities: {}, truncated: listing.truncated === true, thumbnailCache: listing.thumbnailCache,
+    ...(source.type === 'sftp' && Number.isSafeInteger(listing.nextCursor) && listing.nextCursor >= 0 && { nextCursor: listing.nextCursor }) }
 }
 
 export function remoteDownloadHref(sourceId, entry) {
   return '/v1/plugins/external-storage/content?' + new URLSearchParams({ source: sourceId, path: entry.id })
+}
+
+export function remotePreviewHref(sourceId, entry) {
+  return '/v1/plugins/external-storage/preview?' + new URLSearchParams({ source: sourceId, path: entry.id })
 }

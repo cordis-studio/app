@@ -30,11 +30,11 @@ export function createActionPlatform(pluginScope) {
       if (typeof pluginId !== 'string' || typeof name !== 'string') {
         throw new Error('Actions must be registered inside a mounted plugin')
       }
-      const { exposeToAi, permission, title, description, inputSchema, outputSchema, readOnly, verification = false, requireHttps = false, allowLoopbackHttp = false } =
+      const { exposeToAi, permission, title, description, inputSchema, outputSchema, readOnly, verification = false } =
         definition ?? {}
       const id = `${pluginId}.${name}`
       const metadata = { id, title, description, inputSchema, outputSchema, readOnly }
-      if (typeof exposeToAi !== 'boolean' || typeof verification !== 'boolean' || typeof requireHttps !== 'boolean' || typeof allowLoopbackHttp !== 'boolean' || (allowLoopbackHttp && !requireHttps) || (verification && exposeToAi) ||
+      if (typeof exposeToAi !== 'boolean' || typeof verification !== 'boolean' || (verification && exposeToAi) ||
           typeof permission !== 'string' ||
           permission.length > 128 || !permissionName.test(permission) ||
           !isActionMetadata(metadata) || typeof handler !== 'function') {
@@ -46,7 +46,7 @@ export function createActionPlatform(pluginScope) {
       metadata.inputSchema = input.schema
       metadata.outputSchema = output.schema
       if (!isActionMetadata(metadata)) throw new Error('Action schemas must serialize as valid schemas')
-      const action = { metadata, pluginId, permission, exposeToAi, handler, input, output, verification, requireHttps, allowLoopbackHttp, fiber: ctx.fiber }
+      const action = { metadata, pluginId, permission, exposeToAi, handler, input, output, verification, fiber: ctx.fiber }
       ctx.effect(() => {
         if (registry.has(id)) throw new Error(`Action already registered: ${id}`)
         registry.set(id, action)
@@ -62,7 +62,7 @@ export function createActionPlatform(pluginScope) {
 
   function policyFor(action) {
     const { permission, pluginId, exposeToAi, metadata: { id: actionId } } = action
-    return { permission, pluginId, actionId, exposeToAi, requireHttps: action.requireHttps, allowLoopbackHttp: action.allowLoopbackHttp, isActive: () => activeAction(actionId) === action }
+    return { permission, pluginId, actionId, exposeToAi, isActive: () => activeAction(actionId) === action }
   }
 
   function installRoutes(registerSystemRoute, respond, browserOrigin, verificationService) {
@@ -123,7 +123,7 @@ export function createActionPlatform(pluginScope) {
           const action = isActionId(id) && activeAction(id)
           return action ? policyFor(action) : null
         },
-      }, async (_request, { params, input: body, principal, reauthorize, signal, trustedOrigin, trustedTransport }) => {
+      }, async (_request, { params, input: body, principal, reauthorize, signal }) => {
         const action = activeAction(params.id)
         if (!action) return fail(404, 'not_found')
         if (!isJsonObject(body) || Object.keys(body).some(key => key !== 'input' && (!action.verification || key !== 'verification')) ||
@@ -139,7 +139,7 @@ export function createActionPlatform(pluginScope) {
 
         let result
         try {
-          result = await action.handler(Object.freeze({ input: body.input, principal, reauthorize, signal, trustedOrigin, trustedTransport }))
+          result = await action.handler({ input: body.input, principal, reauthorize, signal })
         } catch (error) {
           const failure = actionFailure(error)
           if (failure) return respond(failure.status, { error: failure.error })

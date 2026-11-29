@@ -1,8 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { hasPermission, isPermission } from './access.js'
 import { registerIdentityActions } from './actions.js'
-import { createIdentityRoutes, createRequestAuthenticator } from './http.js'
-import { createOriginPolicy } from './origins.js'
+import { createIdentityRoutes, createRequestAuthenticator, sessionCookieName } from './http.js'
 import { hasIdentityActionPermission, isIdentityActionPermission } from './permissions.js'
 import { openIdentityStore } from './store.js'
 import { createOidcService } from './oidc.js'
@@ -14,7 +13,19 @@ export { IdentityError } from './errors.js'
 export { identityPermissions } from './permissions.js'
 export { openIdentityStore } from './store.js'
 
-const options = new Set(['databasePath', 'origin', 'origins', 'passkeyOrigins', 'oidcOrigins', 'resolveRequestOrigin', 'allowLegacyLoopbackOrigin', 'respond', 'sessionTtlMs', 'onGroupLookup', 'onNoticeAccess', 'onSubjectEligibility', 'onLockedSession', 'onBackupDelegation', 'oidcProviders'])
+const options = new Set(['databasePath', 'origin', 'respond', 'sessionTtlMs', 'onGroupLookup', 'onNoticeAccess', 'onSubjectEligibility', 'onLockedSession', 'onBackupDelegation', 'oidcProviders'])
+const virtualGalleryPermission = 'media:virtual:session'
+const virtualGalleryRoutes = new Set([
+  '/v1/plugins/media/shared-photo-sources', '/v1/plugins/media/shared-photo-directories',
+  '/v1/plugins/media/shared-photos', '/v1/plugins/media/shared-photo-content',
+])
+
+// This is only an authentication gate for the four restricted media routes.
+// Those handlers must still authorize the exact virtual root and current group.
+function mayEnterVirtualGallery(request, principal, pluginId) {
+  if (pluginId !== 'media' || principal?.kind !== 'user' || principal.credential?.kind !== 'session' || request?.method !== 'GET') return false
+  try { return virtualGalleryRoutes.has(new URL(request.url, 'http://localhost').pathname) } catch { return false }
+}
 
 function sameEntries(first, second) {
   return first.length === second.length && first.every((entry, i) => entry === second[i])
@@ -47,9 +58,9 @@ const Config = {
         return issue('Identity requires a host callback for backup delegation')
       }
       try {
-        createOriginPolicy(config)
+        sessionCookieName(config.origin)
       } catch {
-        return issue('Identity requires valid browser origins and a trusted origin resolver')
+        return issue('Identity requires a browser origin (HTTPS or loopback HTTP)')
       }
       return { value: config }
     },
@@ -91,33 +102,22 @@ export default {
       return () => config.onBackupDelegation(undefined)
     }, 'bind the backup delegation service')
 
-    const originPolicy = createOriginPolicy(config)
-    const authenticationServices = new Map(originPolicy.origins.map(origin => [origin, {
-      passkeys: store.useAuthentication(createPasskeyService, { origin, allowPasskeys: originPolicy.passkeyAllowed(origin) }),
-      oidc: store.useAuthentication(createOidcService, { origin,
-        providers: originPolicy.oidcAllowed(origin) ? config.oidcProviders : [] }),
-    }]))
-    const servicesForOrigin = origin => authenticationServices.get(origin)
-    ctx.effect(() => () => {
-      for (const { passkeys, oidc } of authenticationServices.values()) { passkeys.close(); oidc.close() }
-    }, 'clear pending sign-in flows')
+    const origin = new URL(config.origin).origin
+    const passkeys = store.useAuthentication(createPasskeyService, { origin })
+    const oidc = store.useAuthentication(createOidcService, { origin, providers: config.oidcProviders })
+    ctx.effect(() => () => { passkeys.close(); oidc.close() }, 'clear pending sign-in flows')
     const verification = createActionVerification({ sessionBinding: store.sessionBinding })
-    const resolve = createRequestAuthenticator(store, { originPolicy })
+    const resolve = createRequestAuthenticator(store, config)
     const authenticate = ({ request }) => resolve(request)
-    const authorize = ({ request, permission, principal }) => {
+    const authorize = ({ request, permission, principal, pluginId }) => {
       if (!isPermission(permission)) return false
-      const origin = originPolicy.resolve(request)
-      if (!origin) return false
       const actor = principal === undefined ? resolve(request) : store.refreshPrincipal(principal)
       if (!actor) return false
       if (principal !== undefined && (!sameEntries(principal.permissions, actor.permissions) ||
           !sameEntries(principal.groupIds, actor.groupIds))) return false
-      if (actor.credential.kind === 'session') {
-        if (!store.sessionMatchesOrigin(actor, origin)) return false
-        if (!['GET', 'HEAD', 'OPTIONS'].includes(request?.method) &&
-            (request?.headers?.origin !== origin ||
-             (request.headersDistinct && request.headersDistinct.origin?.length !== 1))) return false
-      }
+      if (actor.credential.kind === 'session' && !['GET', 'HEAD', 'OPTIONS'].includes(request?.method) &&
+          request?.headers?.origin !== origin) return false
+      if (permission === virtualGalleryPermission) return mayEnterVirtualGallery(request, actor, pluginId)
       return isIdentityActionPermission(permission)
         ? hasIdentityActionPermission(actor, permission)
         : hasPermission(actor, permission)
@@ -130,13 +130,9 @@ export default {
     ctx.provide('platformActionVerification', Object.freeze({ begin: verification.begin, consume: verification.consume }))
 
     for (const { method, path, body, access, handle, maxBodyBytes = 8192 } of
-      createIdentityRoutes(store, { originPolicy, servicesForOrigin, verification })) {
+      createIdentityRoutes(store, { ...config, passkeys, oidc, verification })) {
       const options = body === 'json' ? { ...access, method, body, maxBodyBytes } : { ...access, method }
-      ctx.platformRoutes.register(path, options, async (request, { principal, input, params, trustedOrigin }) => {
-        const bound = originPolicy.resolve(request)
-        if (!bound || (originPolicy.requiresContext && trustedOrigin !== bound)) {
-          return config.respond(403, { error: 'origin_forbidden' })
-        }
+      ctx.platformRoutes.register(path, options, async (request, { principal, input, params }) => {
         const result = await handle({ request, principal, input, params })
         return config.respond(result.status, result.body, result.headers)
       })

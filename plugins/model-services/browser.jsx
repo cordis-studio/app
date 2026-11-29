@@ -1,4 +1,3 @@
-import { copyText } from './copy-text.js'
 import './model-services.css'
 
 export const modelServicesMessages = {
@@ -100,7 +99,12 @@ export function createModelServicesPage({
       ['expiry', time(model.runtime?.expiresAt, locale)],
     ].filter(([, value]) => value != null)
     async function copyModel() {
-      setCopy(await copyText(model.id) ? 'copied' : 'copyFailed')
+      try {
+        await navigator.clipboard.writeText(model.id)
+        setCopy('copied')
+      } catch {
+        setCopy('copyFailed')
+      }
     }
     return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
       <DialogPanel side="right" mobile="fullscreen" title={t('detail')} closeLabel={t('close')}
@@ -123,7 +127,12 @@ export function createModelServicesPage({
   function LocalEndpoint({ address, t }) {
     const [feedback, setFeedback] = useState(null)
     async function copyEndpoint() {
-      setFeedback(await copyText(address) ? 'copiedEndpoint' : 'copyFailedEndpoint')
+      try {
+        await navigator.clipboard.writeText(address)
+        setFeedback('copiedEndpoint')
+      } catch {
+        setFeedback('copyFailedEndpoint')
+      }
     }
     return <div className="model-services-endpoint">
       <div><code>{address}</code><small>{t('endpointLocal')}</small></div>

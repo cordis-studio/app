@@ -1,14 +1,14 @@
 import { httpResponse } from './host.js'
 
-export function installPlatformInboxRoutes(host, inbox) {
+export function installPlatformInboxRoutes(host, inbox, origin) {
   const removers = []
   const opts = { public: true, authenticate: 'optional' }
   function route(path, method, handler) {
     removers.push(host.registerSystemRoute('/v1/system/inbox' + path,
       { ...opts, method, ...(method === 'POST' && { body: 'json', maxBodyBytes: 16 * 1024 }) },
-      async (request, { principal, input, trustedOrigin }) => {
+      async (request, { principal, input }) => {
         if (principal?.kind !== 'user' || principal.credential?.kind !== 'session') return httpResponse(403, { error: 'forbidden' })
-        if (method === 'POST' && (!trustedOrigin || request.headersDistinct?.origin?.length !== 1 || request.headers.origin !== trustedOrigin)) {
+        if (method === 'POST' && (request.headersDistinct.origin?.length !== 1 || request.headers.origin !== origin)) {
           return httpResponse(403, { error: 'forbidden' })
         }
         const refresh = host.context.get('platformRefreshPrincipal', false)

@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import { isIP } from 'node:net'
 import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
 } from '@simplewebauthn/server'
 import { IdentityError } from './errors.js'
-import { isPasskeyOrigin } from './origins.js'
 
 const ceremonyLifetime = 120_000
 const maxPending = 1024
@@ -69,10 +69,11 @@ function checkResponse(response) {
   }
 }
 
-export function createPasskeyService({ origin, sql, transaction, sessionBinding, issueSession, allowPasskeys = true }) {
+export function createPasskeyService({ origin, sql, transaction, sessionBinding, issueSession }) {
   const url = new URL(origin)
   const rpID = url.hostname
-  const enabled = allowPasskeys === true && isPasskeyOrigin(origin)
+  const enabled = (url.protocol === 'https:' || (url.protocol === 'http:' && rpID === 'localhost')) &&
+    !isIP(rpID.replace(/^\[|\]$/g, '')) && !rpID.endsWith('.')
   const pending = new Map()
   let closed = false
 
@@ -239,7 +240,7 @@ export function createPasskeyService({ origin, sql, transaction, sessionBinding,
   function finishLogin(input) {
     requireSupport()
     return finishAuthentication('login', input, {}, (subjectId, ceremony) =>
-      issueSession(subjectId, 'passkey', ceremony.rememberDevice, url.origin))
+      issueSession(subjectId, 'passkey', ceremony.rememberDevice))
   }
 
   function finishVerification(principal, binding, input) {

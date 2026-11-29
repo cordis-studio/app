@@ -1,6 +1,6 @@
 {
   "name": "@cordiss/model-services-plugin",
-  "version": "1.12.4",
+  "version": "1.12.3",
   "private": true,
   "type": "module",
   "engines": {

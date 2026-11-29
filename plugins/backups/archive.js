@@ -1,13 +1,13 @@
-import { Readable, Writable } from 'node:stream'
+import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGzip, createGunzip } from 'node:zlib'
 
-export const archiveLimits = Object.freeze({ bytes: 64 * 1024 ** 2, entries: 1500, depth: 64 })
+export const archiveLimits = Object.freeze({ entries: 1500, depth: 64 })
 const blockSize = 512
 const endOfArchive = Buffer.alloc(blockSize * 2)
-export const maxCompressedBytes = archiveLimits.bytes + 8 * 1024 ** 2
-const maxExtractedBytes = archiveLimits.bytes + 32 * 1024 ** 2
-const maxPathRecordBytes = archiveLimits.depth * 256 + 32
+const maxPathRecordBytes = archiveLimits.depth * 256 + 128
+const maxTarNumber = 0o77777777777
+const authorizationStep = 4 * 1024 * 1024
 
 function archiveError(code) {
   return Object.assign(new Error(code), { code })
@@ -34,8 +34,8 @@ function header(name, type, size, timestamp) {
   return buffer
 }
 
-function paxPath(path) {
-  const field = ` path=${path}\n`
+function paxRecord(key, value) {
+  const field = ` ${key}=${value}\n`
   const bytes = Buffer.byteLength(field)
   let length = bytes + 1
   while (bytes + String(length).length !== length) length = bytes + String(length).length
@@ -65,7 +65,6 @@ export async function planArchive({ list, parentId, excludedRoot, signal }) {
   const snapshots = []
   const entries = []
   const visited = new Set()
-  let bytes = 0
   while (remaining.length) {
     signal.throwIfAborted()
     const folder = remaining.pop()
@@ -81,8 +80,6 @@ export async function planArchive({ list, parentId, excludedRoot, signal }) {
         entries.push({ entry, path: path + '/' })
         remaining.push({ parentId: entry.id, prefix: path + '/', depth: folder.depth + 1 })
       } else if (entry.kind === 'file' && Number.isSafeInteger(entry.size) && entry.size >= 0) {
-        bytes += entry.size
-        if (bytes > archiveLimits.bytes) throw archiveError('backup_too_large')
         entries.push({ entry, path })
       } else {
         throw archiveError('invalid_input')
@@ -101,64 +98,67 @@ export async function verifyArchiveSource({ list, snapshots, excludedRoot, signa
   }
 }
 
-export async function createArchive({ entries, read, reportProgress, signal }) {
+export function createArchive({ entries, read, reportProgress, signal, authorize, beforeFinish }) {
   async function* tar() {
     for (const [index, { entry, path }] of entries.entries()) {
       signal.throwIfAborted()
       const seconds = Math.floor(Date.parse(entry.updatedAt) / 1000)
-      const timestamp = Number.isFinite(seconds) && seconds > 0 && seconds <= 0o77777777777 ? seconds : 0
+      const timestamp = Number.isFinite(seconds) && seconds > 0 && seconds <= maxTarNumber ? seconds : 0
       const directory = entry.kind === 'directory'
-      // Keep plain ustar records for simple paths. PAX can represent the full UTF-8 path.
       const fits = /^[\u0020-\u007e]{1,100}$/.test(path)
       const alternate = 'entry-' + (index + 1)
-      if (!fits) {
-        const data = paxPath(path)
+      const pax = []
+      if (!fits) pax.push(paxRecord('path', path))
+      if (!directory && entry.size > maxTarNumber) pax.push(paxRecord('size', String(entry.size)))
+      if (pax.length) {
+        const data = Buffer.concat(pax)
         yield header('PaxHeaders/' + alternate, 'x', data.length, timestamp)
         yield data
         yield padding(data.length)
       }
-      yield header(fits ? path : alternate, directory ? '5' : '0', directory ? 0 : entry.size, timestamp)
+      yield header(fits ? path : alternate, directory ? '5' : '0', directory || entry.size > maxTarNumber ? 0 : entry.size, timestamp)
       if (!directory) {
         const file = await read(entry.id)
         try {
           if (!sameEntries([entry], [file.entry])) throw archiveError('backup_source_changed')
-          let size = 0
+          let size = 0, checked = 0
           for await (const chunk of file.stream) {
             signal.throwIfAborted()
             size += chunk.length
             if (size > entry.size) throw archiveError('backup_source_changed')
+            if (size - checked >= authorizationStep) {
+              if (authorize && await authorize() !== true) throw archiveError('forbidden')
+              checked = size
+            }
             yield chunk
           }
           if (size !== entry.size) throw archiveError('backup_source_changed')
-        } finally {
-          file.stream.destroy()
-        }
+        } finally { file.stream.destroy() }
         yield padding(entry.size)
       }
       if ((index + 1) % 25 === 0 || index + 1 === entries.length) {
         await reportProgress({ phase: 'archiving', completed: index + 1, total: entries.length })
       }
     }
+    if (beforeFinish) await beforeFinish()
+    signal.throwIfAborted()
     yield endOfArchive
   }
-
-  const chunks = []
-  let bytes = 0
-  const destination = new Writable({
-    write(chunk, _encoding, done) {
-      bytes += chunk.length
-      if (bytes > maxCompressedBytes) return done(archiveError('backup_too_large'))
-      chunks.push(chunk)
-      return done()
-    },
-  })
-  await pipeline(Readable.from(tar()), createGzip(), destination, { signal })
-  return { chunks, bytes }
+  const gzip = createGzip()
+  const pumping = pipeline(Readable.from(tar()), gzip, { signal })
+  pumping.catch(() => {})
+  return Readable.from((async function* () {
+    try {
+      for await (const chunk of gzip) yield chunk
+      await pumping
+    } finally {
+      gzip.destroy()
+      await pumping.catch(() => {})
+    }
+  })(), { objectMode: false })
 }
 
-function invalidArchive() {
-  return archiveError('backup_invalid_archive')
-}
+function invalidArchive() { return archiveError('backup_invalid_archive') }
 
 function numberField(block, start, width, end = '\0') {
   const value = block.subarray(start, start + width).toString('latin1')
@@ -174,102 +174,141 @@ function headerPath(block) {
   return name
 }
 
-function readPaxPath(payload) {
-  if (!payload.length || payload.length > maxPathRecordBytes ||
-      payload.at(-1) !== 0x0a) throw invalidArchive()
-  const separator = payload.indexOf(0x20)
-  const length = payload.subarray(0, separator).toString('latin1')
-  if (separator === -1 || !/^[1-9][0-9]*$/.test(length) || Number(length) !== payload.length ||
-      payload.subarray(separator + 1, separator + 6).toString('latin1') !== 'path=') throw invalidArchive()
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(payload.subarray(separator + 6, -1))
-}
-
-function restoreEntries(tar, signal) {
-  const items = []
-  const seen = new Set()
-  const directories = new Set([''])
-  let pendingPath
-  let bytes = 0
-  for (let offset = 0; offset + blockSize <= tar.length;) {
-    signal.throwIfAborted()
-    const block = tar.subarray(offset, offset + blockSize)
-    if (block.equals(endOfArchive.subarray(0, blockSize))) {
-      if (pendingPath !== undefined || !tar.subarray(offset).equals(endOfArchive)) throw invalidArchive()
-      if (!items.every(item => directories.has(normalizedPath(item.path.slice(0, -1))))) throw invalidArchive()
-      return items
+function readPax(payload) {
+  if (!payload.length || payload.length > maxPathRecordBytes) throw invalidArchive()
+  const result = {}
+  for (let offset = 0; offset < payload.length;) {
+    const space = payload.indexOf(0x20, offset)
+    if (space === -1) throw invalidArchive()
+    const text = payload.subarray(offset, space).toString('latin1')
+    if (!/^[1-9][0-9]*$/.test(text)) throw invalidArchive()
+    const end = offset + Number(text)
+    if (!Number.isSafeInteger(end) || end > payload.length || end <= space + 1 || payload[end - 1] !== 0x0a) throw invalidArchive()
+    const record = payload.subarray(space + 1, end - 1)
+    const equals = record.indexOf(0x3d)
+    if (equals < 1) throw invalidArchive()
+    const key = record.subarray(0, equals).toString('latin1')
+    if (!['path', 'size'].includes(key) || Object.hasOwn(result, key)) throw invalidArchive()
+    const value = record.subarray(equals + 1)
+    if (key === 'path') result.path = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(value)
+    else {
+      const decimal = value.toString('latin1')
+      if (!/^(?:0|[1-9][0-9]*)$/.test(decimal) || !Number.isSafeInteger(Number(decimal))) throw invalidArchive()
+      result.size = Number(decimal)
     }
-    const magic = block.subarray(257, 265).toString('latin1')
-    const checksum = block.reduce((sum, byte, index) => sum + (index >= 148 && index < 156 ? 0x20 : byte), 0)
-    if (magic !== 'ustar\x0000' || numberField(block, 148, 8, '\0 ') !== checksum ||
-        block.subarray(157, 257).some(byte => byte !== 0) ||
-        block.subarray(345, 500).some(byte => byte !== 0)) throw invalidArchive()
-    const size = numberField(block, 124, 12)
-    const end = offset + blockSize + Math.ceil(size / blockSize) * blockSize
-    if (end > tar.length) throw invalidArchive()
-    const payload = tar.subarray(offset + blockSize, offset + blockSize + size)
-    const type = String.fromCharCode(block[156])
     offset = end
-    if (type === 'x') {
-      if (pendingPath !== undefined || items.length >= archiveLimits.entries) throw invalidArchive()
-      pendingPath = readPaxPath(payload)
-      continue
+  }
+  return result
+}
+
+function normalizedPath(path) { return path.map(segment => segment.normalize('NFC')).join('/') }
+
+// Buffer only the small tar headers and PAX records; file payloads remain in
+// the decompressor's backpressured stream and are consumed before the next item.
+export async function* readArchiveTree(stream, signal, authorize) {
+  const gunzip = createGunzip()
+  const pumping = pipeline(stream, gunzip, { signal })
+  pumping.catch(() => {})
+  const iterator = gunzip[Symbol.asyncIterator]()
+  let pending = Buffer.alloc(0), ended = false, checked = 0
+  const seen = new Set(), directories = new Set(['']), parents = []
+  let pax, count = 0
+  async function take(maximum) {
+    while (!pending.length && !ended) {
+      signal.throwIfAborted()
+      const part = await iterator.next()
+      if (part.done) { ended = true; break }
+      pending = Buffer.from(part.value)
     }
-    if (type !== '0' && !(type === '5' && size === 0)) throw invalidArchive()
-    const directory = type === '5'
-    const pathName = pendingPath ?? headerPath(block)
-    pendingPath = undefined
-    if (directory !== pathName.endsWith('/')) throw invalidArchive()
-    const path = (directory ? pathName.slice(0, -1) : pathName).split('/')
-    if (path.length > archiveLimits.depth || !path.every(validSegment)) throw invalidArchive()
-    const key = normalizedPath(path)
-    if (seen.has(key)) throw invalidArchive()
-    seen.add(key)
-    if (directory) directories.add(key)
-    bytes += size
-    if (bytes > archiveLimits.bytes || items.length >= archiveLimits.entries) throw archiveError('backup_too_large')
-    const time = numberField(block, 136, 12)
-    const name = { path, ...(time > 0 ? { updatedAt: new Date(time * 1000).toISOString() } : {}) }
-    items.push(directory ? { ...name, kind: 'directory' } : { ...name, kind: 'file', bytes: payload })
+    if (!pending.length) return null
+    const value = pending.subarray(0, maximum)
+    pending = pending.subarray(value.length)
+    return value
   }
-  throw invalidArchive()
-}
-
-function normalizedPath(path) {
-  return path.map(segment => segment.normalize('NFC')).join('/')
-}
-
-export async function readArchiveTree(stream, signal) {
-  const chunks = []
-  let length = 0
-  const destination = new Writable({
-    write(chunk, _encoding, done) {
-      length += chunk.length
-      if (length > maxExtractedBytes) return done(archiveError('backup_too_large'))
-      chunks.push(chunk)
-      return done()
-    },
-  })
+  async function exact(size) {
+    const buffer = Buffer.alloc(size)
+    for (let offset = 0; offset < size;) {
+      const chunk = await take(size - offset)
+      if (!chunk) throw invalidArchive()
+      chunk.copy(buffer, offset); offset += chunk.length
+    }
+    return buffer
+  }
   try {
-    await pipeline(stream, createGunzip(), destination, { signal })
-    return restoreEntries(Buffer.concat(chunks, length), signal)
+    for (;;) {
+      signal.throwIfAborted()
+      const block = await exact(blockSize)
+      if (block.equals(endOfArchive.subarray(0, blockSize))) {
+        if (pax !== undefined || !(await exact(blockSize)).equals(endOfArchive.subarray(0, blockSize)) ||
+            await take(1) !== null || parents.some(parent => !directories.has(parent))) throw invalidArchive()
+        await pumping
+        return
+      }
+      const magic = block.subarray(257, 265).toString('latin1')
+      const checksum = block.reduce((sum, byte, index) => sum + (index >= 148 && index < 156 ? 0x20 : byte), 0)
+      if (magic !== 'ustar\x0000' || numberField(block, 148, 8, '\0 ') !== checksum ||
+          block.subarray(157, 257).some(byte => byte !== 0) || block.subarray(345, 500).some(byte => byte !== 0)) throw invalidArchive()
+      const headerSize = numberField(block, 124, 12)
+      const type = String.fromCharCode(block[156])
+      if (type === 'x') {
+        if (pax !== undefined || count >= archiveLimits.entries || headerSize > maxPathRecordBytes) throw invalidArchive()
+        pax = readPax(await exact(headerSize))
+        await exact(padding(headerSize).length)
+        continue
+      }
+      const size = pax?.size ?? headerSize
+      if (type !== '0' && !(type === '5' && size === 0 && pax?.size === undefined)) throw invalidArchive()
+      const directory = type === '5', pathName = pax?.path ?? headerPath(block)
+      pax = undefined
+      if (directory !== pathName.endsWith('/')) throw invalidArchive()
+      const path = (directory ? pathName.slice(0, -1) : pathName).split('/')
+      if (path.length > archiveLimits.depth || !path.every(validSegment)) throw invalidArchive()
+      const key = normalizedPath(path)
+      if (seen.has(key) || count >= archiveLimits.entries) throw invalidArchive()
+      count++; seen.add(key); parents.push(normalizedPath(path.slice(0, -1)))
+      if (directory) directories.add(key)
+      const time = numberField(block, 136, 12)
+      let updatedAt
+      try { if (time > 0) updatedAt = new Date(time * 1000).toISOString() } catch { throw invalidArchive() }
+      if (directory) {
+        yield { path, kind: 'directory', ...(updatedAt && { updatedAt }) }
+      } else {
+        let remaining = size
+        const body = (async function* () {
+          while (remaining > 0) {
+            const chunk = await take(remaining)
+            if (!chunk) throw invalidArchive()
+            remaining -= chunk.length; checked += chunk.length
+            if (checked >= authorizationStep) {
+              if (authorize && await authorize() !== true) throw archiveError('forbidden')
+              checked = 0
+            }
+            yield chunk
+          }
+        })()
+        yield { path, kind: 'file', size, body, ...(updatedAt && { updatedAt }) }
+        if (remaining !== 0) throw invalidArchive()
+        await exact(padding(size).length)
+      }
+    }
   } catch (error) {
-    if (signal.aborted || ['backup_too_large', 'backup_invalid_archive'].includes(error?.code)) throw error
+    if (signal.aborted || ['backup_too_large', 'backup_invalid_archive', 'forbidden'].includes(error?.code)) throw error
     throw invalidArchive()
+  } finally {
+    stream.destroy(); gunzip.destroy()
+    await pumping.catch(() => {})
   }
 }
 
-export async function readArchiveContents(stream, signal) {
-  const items = await readArchiveTree(stream, signal)
-  const folders = new Map()
-  for (const [id, item] of items.entries()) {
-    if (item.kind === 'directory') folders.set(normalizedPath(item.path), id)
+export async function readArchiveContents(stream, signal, authorize) {
+  const items = [], folders = new Map()
+  for await (const item of readArchiveTree(stream, signal, authorize)) {
+    if (item.kind === 'file') for await (const _chunk of item.body) { /* discard payload */ }
+    if (item.kind === 'directory') folders.set(normalizedPath(item.path), items.length)
+    items.push(item)
   }
-  return items.map(({ path, kind, bytes, updatedAt }, id) => ({
-    id,
-    parentId: path.length > 1 ? folders.get(normalizedPath(path.slice(0, -1))) : null,
-    name: path.at(-1),
-    kind,
-    size: bytes?.length ?? null,
-    updatedAt: updatedAt ?? null,
+  return items.map(({ path, kind, size, updatedAt }, id) => ({
+    id, parentId: path.length > 1 ? folders.get(normalizedPath(path.slice(0, -1))) : null,
+    name: path.at(-1), kind, size: kind === 'file' ? size : null, updatedAt: updatedAt ?? null,
   }))
 }

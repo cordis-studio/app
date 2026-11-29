@@ -5,12 +5,19 @@ import { decodeGoogleSegment, registerGoogleDrive } from './google-drive.js'
 import { registerCloudBackups } from './cloud-backup.js'
 import { registerGoogleAccountAvatar } from './avatar-route.js'
 import { ensureThumbnailSecret, thumbnailCacheContext } from './cache-context.js'
-import { isConfidentialBrowserOrigin } from './trusted-browser-origin.js'
-import { imageMimeByName, previewByteLimit, rasterMime, thumbnailByteLimit } from './image-types.js'
+import { imageMimeByName, rasterMime, thumbnailByteLimit } from './image-types.js'
 import { readRaster } from './image-proxy.js'
+import { openRasterStream } from './stream-raster.js'
+import * as imageProxy from './image-proxy.js'
+import { createGoogleProxyFetch, googleApiGatewayResolutionContractVersion as googleFetchGatewayResolutionContractVersion } from './google-proxy-fetch.js'
 import { projectWebDavQuota, registerExternalQuota } from './quota.js'
 import { openCacheSafety } from './cache-safety.js'
-import { exceedsMaxDownloadBytes, maxDownloadBytes } from './transfer-limits.js'
+import { openPhotoCacheSafety } from './photo-cache-safety.js'
+import { transferLength } from './transfer-response.js'
+import { listSftpDirectory, openSftpFile, sftpSegments, SftpReadError } from './sftp-readonly.js'
+import { authorizeSftpSource, registerSftpActions } from './sftp-sources.js'
+import { verifySftpDependencySeal } from '../../src/sftp-dependency-seal.js'
+import { createSftpPhotoProvider, registerPhotoSourceActions } from './sftp-photo-provider.js'
 
 const davNamespace = 'DAV:'
 const properties = new Set(['getcontentlength', 'getlastmodified', 'getetag', 'resourcetype'])
@@ -23,6 +30,11 @@ const subjectId = /^[a-zA-Z0-9_-]{1,128}$/
 const entryId = '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 const maxActiveImports = 3
 const transferStep = 512 * 1024
+export const internalEgressContractVersion = imageProxy.googleThumbnailInternalEgressContractVersion === 1 ? 1 : undefined
+export const googleApiGatewayResolutionContractVersion = internalEgressContractVersion === 1 &&
+  googleFetchGatewayResolutionContractVersion === 1 ? 1 : undefined
+export const googleThumbnailGatewayImageResolutionContractVersion = internalEgressContractVersion === 1 &&
+  imageProxy.googleThumbnailGatewayImageResolutionContractVersion === 1 ? 1 : undefined
 
 const importAction = {
   title: '保存 WebDAV 文件', description: '将授权来源中的文件保存到调用用户的文件空间。',
@@ -180,9 +192,7 @@ export function projectWebDavListing(xml, directory) {
     const etag = props.get('getetag')
     const cacheVersion = typeof etag === 'string' && etag.length <= 512 && /^"[\x21\x23-\x7e]*"$/.test(etag) ?
       createHash('sha256').update(etag).digest('hex') : null
-    const overDownloadLimit = kind === 'file' && exceedsMaxDownloadBytes(length)
     entries.push({ name, kind, size: kind === 'file' ? size : null, updatedAt: Number.isFinite(updatedAt) ? new Date(updatedAt).toISOString() : null,
-      ...(overDownloadLimit && { capabilities: { download: false } }),
       ...(cacheVersion && { cacheVersion }) })
   }
   entries.sort((first, second) => Number(second.kind === 'directory') - Number(first.kind === 'directory') || first.name.localeCompare(second.name))
@@ -206,9 +216,11 @@ function parameters(request, allowFile, extra = []) {
   if ([...query.keys()].some(key => !['source', 'path', ...extra].includes(key) || query.getAll(key).length !== 1)) throw invalidPath()
   const raw = query.get('path') ?? ''
   const id = query.get('source')
-  const parts = raw ? id?.startsWith('gdrive-') ? googleSegments(raw.split('/')) : checkedSegments(raw.split('/')) : []
+  const parts = raw ? id?.startsWith('gdrive-') ? googleSegments(raw.split('/')) :
+    id?.startsWith('sftp-') ? sftpSegments(raw.split('/')) : checkedSegments(raw.split('/')) : []
   if (allowFile && !parts.length) throw invalidPath()
-  return { id, parts, ...(extra.includes('version') && { version: query.get('version') }) }
+  return { id, parts, ...(extra.includes('version') && { version: query.get('version') }),
+    ...(extra.includes('cursor') && query.has('cursor') && { cursor: query.get('cursor') }) }
 }
 
 function googleSegments(parts) {
@@ -254,13 +266,16 @@ async function davRequest(fetcher, source, parts, directory, signal, quota = fal
 
 async function openDavFile(fetcher, source, parts, signal) {
   const { response } = await davRequest(fetcher, source, parts, false, signal)
-  const length = response.headers.get('content-length')
-  if (!response.body || !/^\d+$/.test(length ?? '') || Number(length) > maxDownloadBytes ||
-      ![null, 'identity'].includes(response.headers.get('content-encoding'))) {
-    await response.body?.cancel()
-    throw new ExternalStorageError('limit', 413)
+  let length
+  try { length = transferLength(response.headers.get('content-length')) } catch {
+    await response.body?.cancel().catch(() => {})
+    throw new ExternalStorageError('unavailable', 502)
   }
-  return { body: response.body, size: Number(length), length, contentType: response.headers.get('content-type'), etag: response.headers.get('etag') }
+  if (!response.body || ![null, 'identity'].includes(response.headers.get('content-encoding'))) {
+    await response.body?.cancel().catch(() => {})
+    throw new ExternalStorageError('unavailable', 502)
+  }
+  return { body: response.body, ...length, contentType: response.headers.get('content-type'), etag: response.headers.get('etag') }
 }
 
 async function checkDavThumbnail(fetcher, source, parts, version, signal) {
@@ -303,35 +318,85 @@ async function* trackImport(stream, size, signal, reportProgress, reauthorize) {
   let lastProgress = 0
   for await (const chunk of stream) {
     signal.throwIfAborted()
+    if (!Number.isSafeInteger(bytes + chunk.byteLength)) throw new ExternalStorageError('invalid_response', 502)
     bytes += chunk.byteLength
-    if (bytes > size) throw new ExternalStorageError('invalid_response', 502)
+    if (size !== undefined && bytes > size) throw new ExternalStorageError('invalid_response', 502)
     yield chunk
-    if (bytes - lastProgress >= transferStep && bytes < size) {
+    if (bytes - lastProgress >= transferStep && (size === undefined || bytes < size)) {
       lastProgress = bytes
-      await reportProgress({ phase: 'importing', completed: bytes, total: size })
+      if (await reauthorize() !== true) throw new ExternalStorageError('forbidden', 403)
+      await reportProgress({ phase: 'importing', completed: bytes, ...(size !== undefined && { total: size }) })
     }
   }
-  if (bytes !== size) throw new ExternalStorageError('invalid_response', 502)
+  if (size !== undefined && bytes !== size) throw new ExternalStorageError('invalid_response', 502)
   if (await reauthorize() !== true) throw new ExternalStorageError('forbidden', 403)
   signal.throwIfAborted()
-  await reportProgress({ phase: 'saving', completed: bytes, total: size })
+  await reportProgress({ phase: 'saving', completed: bytes, total: bytes })
 }
 
-// `trustedOrigin` is supplied by the host from a verified listener, never from
-// plugin-visible request headers. Unknown or non-loopback HTTP callers may use
-// the namespace for local authorization, but cannot receive a cache key.
-function disclosedCacheContext(cache, trustedOrigin, trustedTransport) {
-  if (!cache) return undefined
-  return isConfidentialBrowserOrigin(trustedOrigin, trustedTransport) ? { namespace: cache.namespace, key: cache.key } : { namespace: cache.namespace }
+async function* trackDownload(stream, signal, reauthorize) {
+  let pending, checked = 0
+  for await (const chunk of stream) {
+    signal.throwIfAborted()
+    checked += chunk.byteLength
+    if (checked >= transferStep) {
+      if (await reauthorize() !== true) throw new ExternalStorageError('forbidden', 403)
+      checked = 0
+    }
+    if (pending) yield pending
+    pending = chunk
+  }
+  signal.throwIfAborted()
+  if (await reauthorize() !== true) throw new ExternalStorageError('forbidden', 403)
+  if (pending) yield pending
 }
 
-export function createExternalStoragePlugin({ sources, respond, state, origin, googleCallbackOrigin, getBackupDelegation, fetcher = fetch, thumbnailTransport }) {
+async function* trackSftpDownload(stream, signal, reauthorize) {
+  let pending, checked = 0, lastCheck = performance.now()
+  for await (const chunk of stream) {
+    signal.throwIfAborted()
+    checked += chunk.byteLength
+    if (checked >= transferStep || performance.now() - lastCheck >= 5_000) {
+      if (await reauthorize() !== true) throw new SftpReadError('forbidden', 403)
+      checked = 0; lastCheck = performance.now()
+    }
+    if (pending) yield pending
+    pending = chunk
+  }
+  signal.throwIfAborted()
+  if (await reauthorize() !== true) throw new SftpReadError('forbidden', 403)
+  if (pending) yield pending
+}
+
+export function createExternalStoragePlugin({ sources, respond, state, origin, getBackupDelegation, fetcher = fetch, thumbnailTransport, internalEgress, googleApiResolution, googleImageResolution, verifySftpPolicy }) {
+  const guardedGoogle = internalEgress !== undefined
+  if (googleApiResolution !== undefined && !['client-pinned', 'gateway-v1'].includes(googleApiResolution)) {
+    throw new Error('invalid_google_resolution')
+  }
+  if (googleApiResolution === 'gateway-v1' && (!guardedGoogle || googleApiGatewayResolutionContractVersion !== 1)) {
+    throw new Error('google_proxy_unavailable')
+  }
+  if (googleImageResolution !== undefined && !['client-pinned', 'gateway-image-v1'].includes(googleImageResolution)) {
+    throw new Error('invalid_google_resolution')
+  }
+  if (googleImageResolution === 'gateway-image-v1' &&
+      (!guardedGoogle || googleThumbnailGatewayImageResolutionContractVersion !== 1)) {
+    throw new Error('google_proxy_unavailable')
+  }
+  if (guardedGoogle && (thumbnailTransport !== undefined || internalEgressContractVersion !== 1)) throw new Error('google_proxy_unavailable')
+  const googleFetcher = guardedGoogle ? createGoogleProxyFetch(internalEgress, { resolution: googleApiResolution }) : fetcher
+  const googleThumbnailTransport = guardedGoogle ? imageProxy.createGoogleThumbnailTransport({ internalEgress,
+    ...(googleImageResolution === 'gateway-image-v1' && { resolution: googleImageResolution }) }) : thumbnailTransport
   const configured = normalizeExternalSources(sources)
+  const ensureSftpDependencies = async () => {
+    try { await verifySftpDependencySeal() } catch { throw new SftpReadError('external_source_unavailable', 503) }
+  }
   const managementAvailable = Boolean(state && typeof state.read === 'function' && typeof state.update === 'function')
   const store = managementAvailable ? state : { read: () => ({}), update() { throw new ExternalStorageError('external_source_unavailable', 503) } }
   function settings(root) {
     if (root.version === undefined) Object.assign(root, { version: 1, overrides: [], removed: [] })
-    if (root.version !== 1 || !Array.isArray(root.overrides) || !Array.isArray(root.removed)) throw new Error('Invalid WebDAV settings')
+    if (root.version !== 1 || !Array.isArray(root.overrides) || !Array.isArray(root.removed) ||
+        root.sftpSources !== undefined && !Array.isArray(root.sftpSources)) throw new Error('Invalid external storage settings')
     return root
   }
   const thumbnailSecret = managementAvailable ? ensureThumbnailSecret({ update(fn) {
@@ -346,6 +411,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
     return createHash('sha256').update(JSON.stringify(identity)).digest('hex')
   }
   function cacheSnapshot(principal, source) {
+    if (source.type === 'sftp') return { cache: null, sharedEpoch: null }
     if (!cacheSafety) return { cache: null, sharedEpoch: null }
     return cacheSafety.read(source.id, (root, sharedEpoch) => {
       const record = root.thumbnailCacheRevocations?.[cacheOwner(principal, source)]
@@ -418,7 +484,8 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
       const override = overrides.get(source.id)
       return override ? { ...override, subjects: source.subjects } : { ...source, revision: 0 }
     }),
-      ...current.overrides.filter(source => !configured.some(item => item.id === source.id) && !removed.has(source.id))]
+      ...current.overrides.filter(source => !configured.some(item => item.id === source.id) && !removed.has(source.id)),
+      ...(current.sftpSources ?? [])]
   }
   function manager(principal) {
     return managementAvailable && principal?.kind === 'user' && principal.credential?.kind === 'session' &&
@@ -430,6 +497,10 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
       hasOwnPermission(principal, 'storage:read')
   }
   function sameConnection(first, second) {
+    if (first.type === 'sftp' || second.type === 'sftp') return first.type === second.type &&
+      first.id === second.id && first.revision === second.revision && first.host === second.host && first.port === second.port &&
+      first.username === second.username && first.fingerprint === second.fingerprint && first.publicKey === second.publicKey &&
+      first.enabled === second.enabled && first.policyStamp === second.policyStamp && JSON.stringify(first.subjects) === JSON.stringify(second.subjects)
     if (first.type === 'google-drive' || second.type === 'google-drive') return first.type === second.type &&
       first.google?.grantId === second.google?.grantId && JSON.stringify(first.subjects) === JSON.stringify(second.subjects)
     return first.url === second.url && first.username === second.username && first.password === second.password &&
@@ -460,8 +531,21 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
     return { id: source.id, label: source.label, url: source.url, username: source.username ?? '',
       hasPassword: Boolean(source.password || source.passwordEnv && process.env[source.passwordEnv]), revision: source.revision ?? 0 }
   }
+  let photoRuntime
+  const photoProvider = Object.freeze({
+    sources: args => photoRuntime ? photoRuntime.sources(args) : Promise.reject(new SftpReadError('external_source_unavailable', 503)),
+    canManageVirtual: principal => photoRuntime?.canManageVirtual(principal) === true,
+    resolve: args => photoRuntime ? photoRuntime.resolve(args) : Promise.reject(new SftpReadError('external_source_unavailable', 503)),
+    list: args => photoRuntime ? photoRuntime.list(args) : Promise.reject(new SftpReadError('external_source_unavailable', 503)),
+    open: args => photoRuntime ? photoRuntime.open(args) : Promise.reject(new SftpReadError('external_source_unavailable', 503)),
+    openRange: args => photoRuntime ? photoRuntime.openRange(args) : Promise.reject(new SftpReadError('external_source_unavailable', 503)),
+    cache: args => photoRuntime ? photoRuntime.cache(args) : Promise.reject(new SftpReadError('external_source_unavailable', 503)),
+    check: args => photoRuntime ? photoRuntime.check(args) : Promise.reject(new SftpReadError('external_source_unavailable', 503)),
+    recordOutcome: args => photoRuntime ? photoRuntime.recordOutcome(args) : Promise.resolve(false),
+  })
   return {
     name: 'external-storage',
+    photoProvider,
     inject: ['platformRoutes', 'platformActions', 'platformStorage', 'platformTasks'],
     apply(ctx) {
       const lifecycle = new AbortController()
@@ -474,9 +558,14 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
       const activeSources = new Map()
       const quotaWrittenHere = new Set()
       cacheSafety = managementAvailable ? openCacheSafety(store) : null
-      ctx.effect(() => () => {
+      let photoSafety = null
+      try { if (cacheSafety) photoSafety = openPhotoCacheSafety(store, cacheSafety) }
+      catch { /* Photo caching stays disabled; ordinary storage remains available. */ }
+      ctx.effect(() => async () => {
         lifecycle.abort()
-        cacheSafety?.close()
+        photoRuntime = undefined
+        try { if (guardedGoogle) await googleFetcher.close() }
+        finally { try { photoSafety?.close() } finally { cacheSafety?.close() } }
       })
       const canSee = visible
       function leaseSource(id, signal) {
@@ -511,8 +600,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
         if (shouldInvalidate(result)) invalidateSource(id, true)
         return result
       }
-      const google = managementAvailable ? registerGoogleDrive(ctx, { store, locations, visible, manager, fetcher, thumbnailTransport, respond,
-        origin: googleCallbackOrigin, lifecycle, commitSourceChange }) : null
+      const google = origin && managementAvailable ? registerGoogleDrive(ctx, { store, locations, visible, manager, fetcher: googleFetcher, thumbnailTransport: googleThumbnailTransport, respond, origin, lifecycle, commitSourceChange }) : null
       invalidateAvatar = registerGoogleAccountAvatar(ctx, { locations, visible, sameConnection, connectionBinding: cacheBinding,
         cacheFor, snapshotFor: cacheSnapshot, isDenied: id => cacheSafety?.denied(id) ?? true,
         recordDenial(principal, source, snapshot) {
@@ -521,7 +609,8 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
           return recorded
         }, google, lifecycle, leaseSource, respond })
       const quotaSecret = thumbnailSecret ?? randomBytes(32).toString('base64url')
-      invalidateQuota = registerExternalQuota(ctx, { locations, visible, lifecycle, leaseSource, respond,
+      const cloudLocations = root => locations(root).filter(source => source.type !== 'sftp')
+      invalidateQuota = registerExternalQuota(ctx, { locations: cloudLocations, visible, lifecycle, leaseSource, respond,
         bindingFor: (principal, source) => {
           const namespace = thumbnailCacheContext(quotaSecret, principal, source)?.namespace
           return namespace && cacheSafety ? JSON.stringify([namespace, ...cacheSafety.epoch(source.id)]) : null
@@ -563,7 +652,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
         },
       })
       if (managementAvailable && typeof getBackupDelegation === 'function') registerCloudBackups(ctx, {
-        store, locations, visible, sameConnection, fetcher, google, lifecycle, getBackupDelegation, respond,
+        store, locations: cloudLocations, visible, sameConnection, fetcher, google, lifecycle, getBackupDelegation, respond,
       })
       function requireManager(principal) {
         if (!manager(principal)) throw new ExternalStorageError('forbidden', 403)
@@ -573,6 +662,12 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
         if (!source) throw new ExternalStorageError('external_source_not_found', 404)
         return source
       }
+      registerSftpActions(ctx, { store, settings, locations, manager, getManaged, commitSourceChange,
+        verifyPolicy: verifySftpPolicy, ensureDependencies: ensureSftpDependencies })
+      photoRuntime = createSftpPhotoProvider({ store, settings, locations, visible, verifyPolicy: verifySftpPolicy,
+        ensureDependencies: ensureSftpDependencies, leaseSource, photoSafety })
+      registerPhotoSourceActions(ctx, { store, settings, manager, getManaged, commitSourceChange,
+        verifyPolicy: verifySftpPolicy, ensureDependencies: ensureSftpDependencies, sameConnection })
       const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false })
       const identity = { id: { type: 'string', pattern: sourceId.source }, revision: { type: 'integer', minimum: 0 } }
       const fields = { ...identity, label: { type: 'string', minLength: 1, maxLength: 100 },
@@ -584,7 +679,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
         title: '查看 WebDAV 位置设置', description: '查看可管理的 WebDAV 位置，不返回密码。', permission: 'plugins:develop',
         readOnly: true, exposeToAi: false, inputSchema: object({ id: identity.id }), outputSchema: sourceDetail,
       }, ({ input, principal }) => { requireManager(principal); const source = getManaged(input.id, principal)
-        if (source.type === 'google-drive') throw new ExternalStorageError('invalid_input', 400)
+        if (source.type === 'google-drive' || source.type === 'sftp') throw new ExternalStorageError('invalid_input', 400)
         return details(source) })
       ctx.platformActions.register('save-source', {
         title: '保存 WebDAV 位置', description: '为当前账户添加或更新授权位置。', permission: 'plugins:develop',
@@ -595,6 +690,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
         const change = root => {
           const current = settings(root)
           const previous = input.id ? getManaged(input.id, principal, current) : undefined
+          if (previous?.type === 'sftp' || previous?.type === 'google-drive') throw new ExternalStorageError('invalid_input', 400)
           if (input.id && input.revision !== (previous.revision ?? 0) || !input.id && input.revision !== undefined) {
             throw new ExternalStorageError('external_source_conflict', 409)
           }
@@ -618,7 +714,8 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
           const current = settings(root)
           const source = getManaged(input.id, principal, current)
           if (input.revision !== (source.revision ?? 0)) throw new ExternalStorageError('external_source_conflict', 409)
-          current.overrides = current.overrides.filter(item => item.id !== source.id)
+          if (source.type === 'sftp') current.sftpSources = (current.sftpSources ?? []).filter(item => item.id !== source.id)
+          else current.overrides = current.overrides.filter(item => item.id !== source.id)
           if (configured.some(item => item.id === source.id) && !current.removed.includes(source.id)) current.removed.push(source.id)
         })
         return { ok: true }
@@ -629,6 +726,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
       }, async ({ input, principal, reauthorize, signal }) => {
         requireManager(principal)
         const previous = input.id ? getManaged(input.id, principal) : undefined
+        if (previous?.type === 'sftp' || previous?.type === 'google-drive') throw new ExternalStorageError('invalid_input', 400)
         if (previous && input.revision !== (previous.revision ?? 0)) throw new ExternalStorageError('external_source_conflict', 409)
         const draft = sourceInput(input, previous, principal)
         if (!await reauthorize()) throw new ExternalStorageError('forbidden', 403)
@@ -643,22 +741,61 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
           throw new ExternalStorageError('external_source_unavailable', 503)
         }
       })
-      ctx.platformRoutes.register('sources', { permission: 'storage:access' }, (_request, { principal }) =>
-        locations().filter(source => canSee(principal, source)).map(source => ({ id: source.id, label: source.label,
-          type: source.type === 'google-drive' ? source.type : 'webdav',
-          configured: source.type === 'google-drive' ? Boolean(source.google?.refreshToken) : Boolean(source.url),
-          ...(manager(principal) && { editable: true }) })))
+      ctx.platformRoutes.register('sources', { permission: 'storage:access' }, async (_request, { principal, signal }) =>
+        Promise.all(locations().filter(source => canSee(principal, source)).map(async source => {
+          let configured = source.type === 'google-drive' ? Boolean(source.google?.refreshToken) : Boolean(source.url)
+          if (source.type === 'sftp') {
+            configured = false
+            try { configured = await authorizeSftpSource(source, verifySftpPolicy, signal) } catch { signal?.throwIfAborted() }
+          }
+          return { id: source.id, label: source.label, type: ['google-drive', 'sftp'].includes(source.type) ? source.type : 'webdav',
+            configured, ...(manager(principal) && { editable: true }) }
+        })))
 
       function handler(download) {
-        return async (request, { principal, signal: requestSignal, reauthorize, trustedOrigin, trustedTransport }) => {
+        return async (request, { principal, signal: requestSignal, reauthorize }) => {
           let source, parts, snapshot
           try {
-            const parsed = parameters(request, download), id = parsed.id
+            const parsed = parameters(request, download, download ? [] : ['cursor']), id = parsed.id
             parts = parsed.parts
             source = locations().find(candidate => candidate.id === id && canSee(principal, candidate))
             if (!source) return respond(404, { error: 'not_found' })
+            if (parsed.cursor !== undefined && (source.type !== 'sftp' || !/^(?:0|[1-9][0-9]*)$/.test(parsed.cursor) ||
+                !Number.isSafeInteger(Number(parsed.cursor)))) throw invalidPath()
+            if (source.type === 'sftp') {
+              const lease = leaseSource(source.id, AbortSignal.any([lifecycle.signal, requestSignal]))
+              let handedOff = false, file
+              try {
+                const authorize = async () => {
+                  lease.signal.throwIfAborted()
+                  if (typeof reauthorize !== 'function' || await reauthorize() !== true) throw new SftpReadError('forbidden', 403)
+                  const current = locations().find(item => item.id === id && canSee(principal, item))
+                  if (!current || !sameConnection(source, current)) throw new SftpReadError('conflict', 409)
+                  return authorizeSftpSource(current, verifySftpPolicy, lease.signal)
+                }
+                await authorize()
+                await ensureSftpDependencies()
+                if (!download) {
+                  const result = await listSftpDirectory(source, parts, lease.signal, Number(parsed.cursor ?? 0))
+                  await authorize()
+                  return result
+                }
+                file = await openSftpFile(source, parts, lease.signal)
+                const body = Readable.from(trackSftpDownload(file.body, lease.signal, authorize), { objectMode: false })
+                body.once('close', () => { file.body.destroy(); lease.release() })
+                const filename = encodeURIComponent(file.name).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))
+                const response = respond(200, body, { 'Content-Type': 'application/octet-stream',
+                  'Content-Disposition': "attachment; filename*=UTF-8''" + filename,
+                  'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' })
+                handedOff = true
+                return response
+              } finally { if (!handedOff) { file?.body.destroy(); lease.release() } }
+            }
             snapshot = cacheSnapshot(principal, source)
-            const lease = leaseSource(source.id, AbortSignal.any([lifecycle.signal, requestSignal, AbortSignal.timeout(download ? 300_000 : 10_000)]))
+            const signals = [lifecycle.signal, requestSignal]
+            if (!download) signals.push(AbortSignal.timeout(
+              source.type === 'google-drive' && googleApiResolution === 'gateway-v1' ? 13_000 : 10_000))
+            const lease = leaseSource(source.id, AbortSignal.any(signals))
             const signal = lease.signal
             if (!download) {
               try {
@@ -691,22 +828,25 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
                     cache?.namespace !== cacheFor(principal, current)?.namespace) {
                   throw Object.assign(new Error('cache_context_changed'), { code: 'cache_context_changed', status: 409 })
                 }
-                return { ...result, ...(cache && { thumbnailCache: disclosedCacheContext(cache, trustedOrigin, trustedTransport) }) }
+                return { ...result, ...(cache && { thumbnailCache: cache }) }
               } finally { lease.release() }
             }
             let file
             try { file = source.type === 'google-drive' ? await google.openFile(source, parts, signal) : await openDavFile(fetcher, source, parts, signal) } catch (error) { lease.release(); throw error }
             const { body, length } = file
-            const stream = Readable.fromWeb(body, { signal }); stream.once('close', lease.release)
+            const stream = Readable.from(trackDownload(body, signal, async () =>
+              typeof reauthorize === 'function' && await reauthorize() === true &&
+              locations().some(item => item.id === source.id && canSee(principal, item) && sameConnection(item, source))), { objectMode: false })
+            stream.once('close', lease.release)
             const filename = encodeURIComponent(file.name ?? parts.at(-1)).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))
             return respond(200, stream, {
               'Content-Type': 'application/octet-stream',
-              'Content-Length': length,
+              ...(length !== undefined && { 'Content-Length': length }),
               'Content-Disposition': "attachment; filename*=UTF-8''" + filename,
               'X-Content-Type-Options': 'nosniff',
             })
           } catch (error) {
-            if (source && !['cache_context_changed', 'cache_instance_fenced'].includes(error?.code) && explicitRefusal(error)) {
+            if (source && source.type !== 'sftp' && !['cache_context_changed', 'cache_instance_fenced'].includes(error?.code) && explicitRefusal(error)) {
               const sourceDenied = Boolean(!download && !parts?.length || error?.code === 'credentials_unavailable' || error?.sourceDenied)
               try {
                 if (revokeCache(principal, source, parts, error?.code !== 'conflict' && error?.status !== 409, snapshot, sourceDenied)) {
@@ -719,7 +859,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
               }
             }
             if (['cache_context_changed', 'cache_instance_fenced'].includes(error?.code)) return respond(409, { error: 'conflict' })
-            if (error instanceof ExternalStorageError) return respond(error.status, { error: error.code })
+            if (error instanceof ExternalStorageError || error instanceof SftpReadError) return respond(error.status, { error: error.code })
             if (error?.code === 'credentials_unavailable' || error?.code === 'forbidden') return respond(403, { error: error.code })
             if (error?.code === 'not_found') return respond(404, { error: 'not_found' })
             if (error?.code === 'upstream_unavailable') return respond(502, { error: 'upstream_unavailable' })
@@ -729,19 +869,20 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
       }
       ctx.platformRoutes.register('listing', { permission: 'storage:access' }, handler(false))
       ctx.platformRoutes.register('content', { permission: 'storage:access' }, handler(true))
-      ctx.platformRoutes.register('thumbnail-cache-context', { permission: 'storage:access' }, async (request, { principal, reauthorize, trustedOrigin, trustedTransport }) => {
+      ctx.platformRoutes.register('thumbnail-cache-context', { permission: 'storage:access' }, async (request, { principal, reauthorize }) => {
         try {
           const query = new URL(request.url, 'http://localhost').searchParams
           if ([...query.keys()].some(key => key !== 'source' || query.getAll(key).length !== 1)) throw invalidPath()
           const id = query.get('source')
           const source = locations().find(candidate => candidate.id === id && canSee(principal, candidate))
           if (!source) return respond(404, { error: 'not_found' })
+          if (source.type === 'sftp') return respond(403, { error: 'forbidden' })
           if (typeof reauthorize !== 'function' || await reauthorize() !== true) return respond(403, { error: 'forbidden' })
           const cache = cacheFor(principal, source)
           const current = locations().find(candidate => candidate.id === id && canSee(principal, candidate))
           if (!cache || !current || !sameConnection(source, current) || cache.namespace !== cacheFor(principal, current)?.namespace ||
               await reauthorize() !== true) return respond(403, { error: 'forbidden' })
-          return { thumbnailCache: disclosedCacheContext(cache, trustedOrigin, trustedTransport) }
+          return { thumbnailCache: cache }
         } catch (error) {
           if (['cache_context_changed', 'cache_instance_fenced'].includes(error?.code)) return respond(409, { error: 'conflict' })
           if (error instanceof ExternalStorageError) return respond(error.status, { error: error.code })
@@ -750,18 +891,34 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
       })
       function imageHandler(mode) {
         return async (request, { principal, signal: requestSignal, reauthorize }) => {
-          let lease, source, parts, snapshot, ownerAdded = false
+          let lease, source, parts, snapshot, ownerAdded = false, handedOff = false
+          const release = () => {
+            lease?.release(); lease = undefined
+            if (!ownerAdded) return
+            ownerAdded = false
+            activeImages--
+            const count = imageOwners.get(principal.id) - 1
+            if (count) imageOwners.set(principal.id, count); else imageOwners.delete(principal.id)
+            if (mode === 'preview') {
+              activePreviews--
+              const count = previewOwners.get(principal.id) - 1
+              if (count) previewOwners.set(principal.id, count); else previewOwners.delete(principal.id)
+            }
+          }
           try {
             const parsed = parameters(request, true, mode === 'check' || mode === 'thumbnail' ? ['version'] : []), id = parsed.id, version = parsed.version
             parts = parsed.parts
             source = locations().find(candidate => candidate.id === id && canSee(principal, candidate))
             if (!source) return respond(404, { error: 'not_found' })
+            if (source.type === 'sftp') return respond(415, { error: 'unsupported_media_type' })
             if (activeImages >= 16 || (imageOwners.get(principal.id) ?? 0) >= 6) return respond(503, { error: 'unavailable' })
             if (mode === 'preview' && (activePreviews >= 4 || (previewOwners.get(principal.id) ?? 0) >= 2)) return respond(503, { error: 'unavailable' })
             activeImages++; ownerAdded = true
             imageOwners.set(principal.id, (imageOwners.get(principal.id) ?? 0) + 1)
             if (mode === 'preview') { activePreviews++; previewOwners.set(principal.id, (previewOwners.get(principal.id) ?? 0) + 1) }
-            lease = leaseSource(source.id, AbortSignal.any([lifecycle.signal, requestSignal, AbortSignal.timeout(30_000)]))
+            const signals = [lifecycle.signal, requestSignal]
+            if (mode !== 'preview') signals.push(AbortSignal.timeout(30_000))
+            lease = leaseSource(source.id, AbortSignal.any(signals))
             const signal = lease.signal
             snapshot = cacheSnapshot(principal, source)
             const initialCache = snapshot.cache
@@ -784,22 +941,44 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
               if (!await authorize()) throw new ExternalStorageError('forbidden', 403)
               return { ok: true }
             }
+            if (mode === 'preview') {
+              let file
+              if (source.type === 'google-drive') file = await google.openPreview(source, parts, signal)
+              else {
+                const mime = imageMimeByName(parts.at(-1))
+                if (!mime) throw new ExternalStorageError('unsupported_media_type', 415)
+                file = await openDavFile(fetcher, source, parts, signal)
+                const contentType = file.contentType?.split(';', 1)[0].trim().toLowerCase()
+                if (contentType && contentType !== 'application/octet-stream' && rasterMime(contentType) !== mime) {
+                  await file.body?.cancel(); throw new ExternalStorageError('unsupported_media_type', 415)
+                }
+                file.mime = mime
+              }
+              const image = await openRasterStream(file.body, file.mime, { signal, authorize, length: file.length, expectedSize: file.expectedSize })
+              try {
+                if (!await authorize()) throw new ExternalStorageError('forbidden', 403)
+                image.stream.once('close', release)
+                const result = respond(200, image.stream, { 'Content-Type': image.mime,
+                  ...(image.length !== undefined && { 'Content-Length': image.length }),
+                  'Content-Disposition': 'inline', 'X-Content-Type-Options': 'nosniff',
+                  'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'no-store' })
+                handedOff = true
+                return result
+              } catch (error) { image.stream.destroy(); throw error }
+            }
             let image
-            if (source.type === 'google-drive') {
-              image = mode === 'thumbnail' ? await google.openThumbnail(source, parts, signal, authorize, version) :
-                await google.openPreview(source, parts, signal, authorize)
-            } else {
+            if (source.type === 'google-drive') image = await google.openThumbnail(source, parts, signal, authorize, version)
+            else {
               const mime = imageMimeByName(parts.at(-1)), file = await openDavFile(fetcher, source, parts, signal)
-              const limit = mode === 'thumbnail' ? thumbnailByteLimit : previewByteLimit
               const contentType = file.contentType?.split(';', 1)[0].trim().toLowerCase()
-              if (mode === 'thumbnail' && version && (typeof file.etag !== 'string' || !/^"[\x21\x23-\x7e]*"$/.test(file.etag) ||
+              if (version && (typeof file.etag !== 'string' || !/^"[\x21\x23-\x7e]*"$/.test(file.etag) ||
                   createHash('sha256').update(file.etag).digest('hex') !== version)) {
                 await file.body?.cancel(); throw new ExternalStorageError('conflict', 409)
               }
-              if (!mime || file.size > limit || contentType && contentType !== 'application/octet-stream' && rasterMime(contentType) !== mime) {
+              if (!mime || !Number.isSafeInteger(file.size) || file.size > thumbnailByteLimit || contentType && contentType !== 'application/octet-stream' && rasterMime(contentType) !== mime) {
                 await file.body?.cancel(); throw new ExternalStorageError('unsupported_media_type', 415)
               }
-              try { image = await readRaster(file.body, mime, limit, signal, authorize) }
+              try { image = await readRaster(file.body, mime, thumbnailByteLimit, signal, authorize) }
               finally { await file.body?.cancel().catch(() => {}) }
               if (image.bytes.length !== file.size) throw new ExternalStorageError('unavailable', 502)
             }
@@ -830,17 +1009,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
             if (error?.code === 'upstream_unavailable') return respond(502, { error: 'upstream_unavailable' })
             return respond(502, { error: 'unavailable' })
           } finally {
-            lease?.release()
-            if (ownerAdded) {
-              activeImages--
-              const count = imageOwners.get(principal.id) - 1
-              if (count) imageOwners.set(principal.id, count); else imageOwners.delete(principal.id)
-              if (mode === 'preview') {
-                activePreviews--
-                const count = previewOwners.get(principal.id) - 1
-                if (count) previewOwners.set(principal.id, count); else previewOwners.delete(principal.id)
-              }
-            }
+            if (!handedOff) release()
           }
         }
       }
@@ -852,6 +1021,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
         if (!source || !hasOwnPermission(principal, 'storage:access') || !hasOwnPermission(principal, 'storage:write')) {
           throw new ExternalStorageError('forbidden', 403)
         }
+        if (source.type === 'sftp') throw new ExternalStorageError('invalid_input', 400)
         const parts = source.type === 'google-drive' ? googleSegments(input.path.split('/')) : checkedSegments(input.path.split('/'))
         const name = source.type === 'google-drive' ? decodeGoogleSegment(parts.at(-1)).name : parts.at(-1)
         if (!name.trim() || Buffer.byteLength(name.normalize('NFC')) > 255) throw invalidPath()
@@ -867,7 +1037,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
             activeImports++
             pendingOwners.add(principal.id)
             const transfer = new AbortController()
-            const lease = leaseSource(source.id, AbortSignal.any([lifecycle.signal, taskSignal, transfer.signal, AbortSignal.timeout(300_000)]))
+            const lease = leaseSource(source.id, AbortSignal.any([lifecycle.signal, taskSignal, transfer.signal]))
             const signal = lease.signal
             let remote
             try {
@@ -882,7 +1052,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
               if (!entries.some(item => item.kind === 'file' && (source.type === 'google-drive' ? item.pathSegment === parts.at(-1) : item.name === name))) throw new ExternalStorageError('not_found', 404)
               if (await reauthorize() !== true || !stillAuthorized()) throw new ExternalStorageError('forbidden', 403)
               remote = source.type === 'google-drive' ? await google.openFile(source, parts, signal) : await openDavFile(fetcher, source, parts, signal)
-              await reportProgress({ phase: 'importing', completed: 0, total: remote.size })
+              await reportProgress({ phase: 'importing', completed: 0, ...(remote.size !== undefined && { total: remote.size }) })
               const saved = await ctx.platformStorage.write(principal, namespace, {
                 parentId: input.parentId, name: remote.native ? remote.name : name, size: remote.size, signal,
                 body: Readable.from(trackImport(remote.body, remote.size, signal, reportProgress,

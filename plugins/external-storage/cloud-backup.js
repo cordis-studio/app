@@ -5,7 +5,6 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const sourceId = /^[a-z][a-z0-9-]{0,39}$/
 const intervals = new Set([1, 6, 12, 24, 168])
 const maxEntries = 100000
-const maxFile = 2 * 1024 ** 3
 const badName = /[/\\\p{Cc}\p{Cs}]/u
 const has = (principal, permission) => (principal.permissions ?? []).includes(permission) ||
   (principal.permissions ?? []).includes(`${permission}:user:${principal.id}`)
@@ -57,7 +56,9 @@ async function writeDav(fetcher, source, path, entry, input, signal, authorize) 
   if (!await authorize()) fail('forbidden', 403)
   const verify = await fetcher(davUrl(source, path), { method: 'GET', redirect: 'error', signal,
     headers: { ...sourceHeaders(source), 'Accept-Encoding': 'identity' } })
-  if (!verify.ok || !verify.body || Number(verify.headers.get('content-length')) !== entry.size) { await consumeResponse(verify); fail('backup_verification_failed', 502) }
+  const length = verify.headers.get('content-length')
+  if (!verify.ok || !verify.body || length !== null && (!/^\d+$/.test(length) || Number(length) !== entry.size) ||
+      ![null, 'identity'].includes(verify.headers.get('content-encoding'))) { await consumeResponse(verify); fail('backup_verification_failed', 502) }
   const actual = createHash('sha256'); let read = 0
   for await (const chunk of verify.body) {
     signal.throwIfAborted(); read += chunk.byteLength; if (read > entry.size) fail('backup_verification_failed', 502)
@@ -81,7 +82,7 @@ async function enumerate(access, folderId, signal) {
     snapshots.push({ id: folder.id, snapshot }); folders.push({ ...folder, children })
     for (const item of children) {
       if (++entries > maxEntries || !safeName(item.name) || !uuid.test(item.id) || !['file','directory'].includes(item.kind) ||
-          item.kind === 'file' && (!Number.isSafeInteger(item.size) || item.size < 0 || item.size > maxFile)) fail('backup_invalid_source', 409)
+          item.kind === 'file' && (!Number.isSafeInteger(item.size) || item.size < 0)) fail('backup_invalid_source', 409)
       if (item.kind === 'directory') queue.push({ id: item.id, path: [...folder.path, item.name], depth: folder.depth + 1 })
     }
   }
@@ -255,7 +256,6 @@ export function registerCloudBackups(ctx, { store, locations, visible, sameConne
       return { ok: true }
     })
   async function runPlan(plan, actor, source, taskSignal, reportProgress) {
-    taskSignal = AbortSignal.any([taskSignal, AbortSignal.timeout(6 * 60 * 60 * 1000)])
     const namespace = 'user:' + plan.ownerId, delegation = getBackupDelegation()
     const access = { list: parentId => ctx.platformStorage.list(actor, namespace, { parentId }), read: id => ctx.platformStorage.read(actor, namespace, id) }
     const authorized = async () => {

@@ -1,13 +1,12 @@
 import { createElement as h, useEffect, useId, useRef, useState } from 'react'
 import { useDefaultVaultTranslation } from './messages.js'
 import { readVaultIdleLock, saveVaultIdleLock, startVaultIdleLock, vaultIdleLockKey, vaultIdleLockMinutes } from './idle-lock.js'
-import { CHUNK_BYTES, MAX_FILE_BYTES } from './index-tree.js'
+import { CHUNK_BYTES } from './index-tree.js'
 import { vaultCryptoIssue } from './crypto.js'
 
 const HOLD_MS = 650
 const HOLD_DISTANCE = 10
 const REFRESH_DELAY_MS = 120
-const MAX_BLOB_BYTES = 64 * 1024 ** 2
 const PIN_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', null, '0']
 const initialScreen = { mode: 'loading', level: 'outer' }
 const compactFilesQuery = '(max-width: 45rem)'
@@ -344,7 +343,7 @@ async function writeVerifiedDownload(stream, writable, expectedSize, signal, wip
 }
 
 export async function saveDownload(layer, file, suggestedName, signal, publishBlob) {
-  if (!Number.isSafeInteger(file?.size) || file.size < 0 || file.size > MAX_FILE_BYTES) throw invalidDownload()
+  if (!Number.isSafeInteger(file?.size) || file.size < 0) throw invalidDownload()
   signal.throwIfAborted()
   if (typeof globalThis.showSaveFilePicker === 'function') {
     const handle = await waitForDownloadResource(globalThis.showSaveFilePicker({ suggestedName }), signal)
@@ -361,7 +360,6 @@ export async function saveDownload(layer, file, suggestedName, signal, publishBl
     return
   }
 
-  if (file.size > MAX_BLOB_BYTES) throw new BrowserDownloadLimit()
   signal.throwIfAborted()
   const stream = await waitForDownloadResource(layer.download(file.id), signal, late => late.cancel())
   const chunks = []
@@ -373,8 +371,6 @@ export async function saveDownload(layer, file, suggestedName, signal, publishBl
     for (const chunk of chunks) chunk.fill(0)
   }
 }
-
-export class BrowserDownloadLimit extends Error {}
 
 const operationErrors = {
   insecure_context: 'vault.error.secureContext',
@@ -513,8 +509,7 @@ function VaultFiles({ level, layer, ui, fileUI, renderToolbar, onBack, onLock, o
       return true
     } catch (error) {
       if (operation.current === controller && !controller.signal.aborted && error?.name !== 'AbortError') {
-        setError(error instanceof BrowserDownloadLimit ? 'vault.error.downloadLimit' :
-          (Object.hasOwn(operationErrors, error?.code) ? operationErrors[error.code] : 'vault.error.operation'))
+        setError(Object.hasOwn(operationErrors, error?.code) ? operationErrors[error.code] : 'vault.error.operation')
         if (mutation) refreshAfterOperation.current = true
       }
       return false
@@ -645,7 +640,7 @@ function VaultFiles({ level, layer, ui, fileUI, renderToolbar, onBack, onLock, o
 
   function fileEntry(file) {
     const { icon, tone } = getFileIcon(file.name, file.kind)
-    const Icon = icons[icon] ?? icons.File
+    const Icon = icons[icon] ?? (file.kind === 'directory' ? icons.Folder ?? icons.File : icons.File)
     const { 'aria-selected': selected, ...entry } = interactions.entryProps(file)
     const cut = interactions.clipboardEntry?.folderKey === parentId &&
       interactions.clipboardEntry.entries.some(item => item.id === file.id)
