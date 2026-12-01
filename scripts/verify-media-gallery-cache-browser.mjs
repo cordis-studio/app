@@ -20,6 +20,7 @@ test('a large nested gallery builds a bounded whole-folder cache and recovers fr
   try { await identity.bootstrapAdministrator({ ...credentials, permissions: administratorPermissions }) } finally { identity.close() }
   const sftp = await fixture(), exif = photo(), original = Buffer.concat([exif.subarray(0, -2), jpeg.subarray(2)])
   sftp.addTestPhoto('fixture-root.jpg', original)
+  sftp.addTestDirectory('fixture-folder-remove')
   for (let i = 0; i < 382; i++) sftp.addNestedTestPhoto('fixture-nested-extra-' + String(i).padStart(3, '0') + '.jpg', original)
   sftp.addNestedTestPhoto('fixture-nested-keep.jpg', original)
   sftp.addNestedTestPhoto('fixture-nested-remove.jpg', original)
@@ -230,14 +231,19 @@ test('a large nested gallery builds a bounded whole-folder cache and recovers fr
   await page.unroute('**/v1/actions/media.photo-cache-check', holdNested)
 
   const rootGate = Promise.withResolvers()
+  sftp.removeTestDirectory('fixture-folder-remove')
   const holdRoot = async route => { await rootGate.promise; await route.continue().catch(() => {}) }
   await page.route('**/v1/plugins/media/photo-directories?*', holdRoot)
   await page.route('**/v1/plugins/media/photos?*', holdRoot)
   try {
     await page.reload()
     await item('fixture-root.jpg').waitFor({ timeout: 6000 })
+    await item('nested').waitFor({ timeout: 6000 })
+    await item('fixture-folder-remove').waitFor({ timeout: 6000 })
+    assert.equal(await item('nested').count(), 1, 'cached subdirectories appear while the live listing is blocked')
     assert.equal(await item('fixture-nested-keep.jpg').count(), 0, 'nested cache must not replace the root cache')
   } finally { rootGate.resolve() }
+  await item('fixture-folder-remove').waitFor({ state: 'detached', timeout: 15_000 })
   await page.unroute('**/v1/plugins/media/photo-directories?*', holdRoot)
   await page.unroute('**/v1/plugins/media/photos?*', holdRoot)
 

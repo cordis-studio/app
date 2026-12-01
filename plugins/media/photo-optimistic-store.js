@@ -15,6 +15,26 @@ function pageKey(directoryKey) {
   return 'gallery:directory:first-page:v1:' + directoryKey
 }
 
+function subdirectoriesKey(directoryKey) {
+  if (directoryKey !== null && (typeof directoryKey !== 'string' || !directoryKey || directoryKey.length > 16384)) {
+    throw new TypeError('invalid_directory_cache_key')
+  }
+  return 'gallery:subdirectories:v1:' + JSON.stringify(directoryKey)
+}
+
+function safeSubdirectories(entries) {
+  if (!Array.isArray(entries) || entries.length > 1000) throw new TypeError('invalid_subdirectories')
+  const seen = new Set()
+  return entries.map(entry => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 6000 ||
+        typeof entry.label !== 'string' || !entry.label || entry.label.length > 1024 || seen.has(entry.label)) {
+      throw new TypeError('invalid_subdirectory')
+    }
+    seen.add(entry.label)
+    return { id: entry.id, label: entry.label }
+  })
+}
+
 function safePage(page) {
   if (!page || typeof page.sourceId !== 'string' || !page.sourceId || page.sourceId.length > 256 ||
       typeof page.sourceLabel !== 'string' || page.sourceLabel.length > 512 ||
@@ -127,6 +147,26 @@ export async function createOptimisticPhotoCache({ principalId, sourceId, source
     pageWrites.set(name, pending)
     try { await pending } finally { if (pageWrites.get(name) === pending) pageWrites.delete(name) }
   }
+  async function readSubdirectories(directoryKey = null) {
+    const name = subdirectoriesKey(directoryKey), pending = pageWrites.get(name)
+    if (pending) await pending.catch(() => {})
+    const listing = await readDirectoryCache(snapshot(), name)
+    check()
+    if (!listing || !Array.isArray(listing.entries)) return null
+    try { return safeSubdirectories(listing.entries.map(entry => ({ id: entry.id, label: entry.name }))) }
+    catch { return null }
+  }
+  async function writeSubdirectories(entries, directoryKey = null) {
+    const name = subdirectoriesKey(directoryKey), safe = safeSubdirectories(entries)
+    const previous = pageWrites.get(name) ?? Promise.resolve()
+    const pending = previous.catch(() => {}).then(async () => {
+      await writeDirectoryCache(snapshot(), name, { entries: safe.map(entry => ({ id: entry.id, name: entry.label,
+        kind: 'directory', size: null, updatedAt: null })), truncated: false }, controller.signal)
+      check()
+    })
+    pageWrites.set(name, pending)
+    try { await pending } finally { if (pageWrites.get(name) === pending) pageWrites.delete(name) }
+  }
   async function writeThumbnail(actualSource, id, version, canvas) {
     if (actualSource !== sourceId || typeof id !== 'string' || !id || typeof version !== 'string' || !version ||
         !(canvas instanceof HTMLCanvasElement) || canvas.width < 1 || canvas.height < 1 || canvas.width > 160 || canvas.height > 160) return
@@ -153,7 +193,8 @@ export async function createOptimisticPhotoCache({ principalId, sourceId, source
     check()
   }
   return {
-    namespace, readFirstPage, writeFirstPage, writeFolderSnapshot, writeThumbnail, readThumbnail, invalidate, invalidateSource, close,
+    namespace, readFirstPage, writeFirstPage, writeFolderSnapshot, readSubdirectories, writeSubdirectories,
+    writeThumbnail, readThumbnail, invalidate, invalidateSource, close,
     async applyRefreshOutcome(outcome, detail) {
       if (outcome === 'session_invalid') { await invalidate(); return 'invalid' }
       if (['source_access_revoked', 'source_removed', 'source_changed'].includes(outcome)) { await invalidateSource(); return 'invalid' }

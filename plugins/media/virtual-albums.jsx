@@ -81,7 +81,7 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
   function GalleryExplorer({ source, sharedOnly = false, t, PhotoGallery, cached, common, onBackToRoot, onDirectoryLoading,
     FilePage, renderToolbar, compact, toolbarActions, toolbarStatus }) {
     const [trail, setTrail] = useState([]), [directoryCursors, setDirectoryCursors] = useState([null]), [directoryIndex, setDirectoryIndex] = useState(0)
-    const [directoryData, setDirectoryData] = useState({ key: null, entries: [] }), [directoryLoop, setDirectoryLoop] = useState(false)
+    const [directoryData, setDirectoryData] = useState({ key: null, entries: [], page: null }), [directoryLoop, setDirectoryLoop] = useState(false)
     const [recovering, setRecovering] = useState(false)
     const requestedDirectories = useRef(new Set())
     const recovery = useRef(null)
@@ -96,6 +96,15 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
     }, [directoryKey])
     const cacheDirectoryKey = directory ? JSON.stringify(trail.map(item => item.label)) : null
     const [cachedDirectory, setCachedDirectory] = useState(null)
+    const [cachedSubdirectories, setCachedSubdirectories] = useState(null)
+    useEffect(() => {
+      if (typeof cached?.store?.readSubdirectories !== 'function') { setCachedSubdirectories(null); return }
+      let current = true
+      void cached.store.readSubdirectories(cacheDirectoryKey).then(entries => {
+        if (current) setCachedSubdirectories(entries ? { key: directoryKey, entries } : null)
+      }).catch(() => { if (current) setCachedSubdirectories(null) })
+      return () => { current = false }
+    }, [directoryKey, cacheDirectoryKey, cached?.store])
     useEffect(() => {
       if (!cacheDirectoryKey || !cached?.store) { setCachedDirectory(null); return }
       let current = true
@@ -184,7 +193,7 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
     useEffect(() => () => onDirectoryLoading(false), [onDirectoryLoading])
     useEffect(() => {
       if (state.phase === 'unavailable' && ['session_invalid', 'source_access_revoked', 'source_removed', 'source_changed'].includes(state.code)) {
-        setDirectoryData({ key: null, entries: [] }); invalidateSource.current?.(state.code)
+        setDirectoryData({ key: null, entries: [], page: null }); setCachedSubdirectories(null); invalidateSource.current?.(state.code)
       }
     }, [state.phase, state.code])
     useEffect(() => {
@@ -193,17 +202,23 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
     useEffect(() => {
       if (state.phase !== 'ready') return
       setDirectoryData(previous => {
-        const entries = previous.key === directoryKey ? [...previous.entries] : []
+        const entries = cursor !== null && previous.key === directoryKey ? [...previous.entries] : []
         const names = new Map(entries.map((item, index) => [item.label, index]))
         for (const item of state.value.entries) {
           const position = names.get(item.label)
           if (position === undefined) { names.set(item.label, entries.length); entries.push(item) }
           else entries[position] = item
         }
-        return { key: directoryKey, entries }
+        return { key: directoryKey, entries, page: state.value }
       })
-    }, [state.phase, state.value, directoryKey])
-    const ordinary = directoryData.key === directoryKey ? directoryData.entries : []
+    }, [state.phase, state.value, directoryKey, cursor])
+    useEffect(() => {
+      if (typeof cached?.store?.writeSubdirectories !== 'function' || state.phase !== 'ready' || state.value.nextCursor !== null ||
+          directoryData.key !== directoryKey || directoryData.page !== state.value) return
+      void cached.store.writeSubdirectories(directoryData.entries, cacheDirectoryKey).catch(() => {})
+    }, [cached?.store, state.phase, state.value, directoryData, directoryKey, cacheDirectoryKey])
+    const ordinary = directoryData.key === directoryKey ? directoryData.entries :
+      cachedSubdirectories?.key === directoryKey ? cachedSubdirectories.entries : []
     function resetPages() { requestedDirectories.current.clear(); setDirectoryLoop(false); setDirectoryCursors([null]); setDirectoryIndex(0) }
     function retryDirectories() {
       if (state.code === 'invalid_cursor' && recoverDirectory()) return

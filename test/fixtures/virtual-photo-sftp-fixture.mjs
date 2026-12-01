@@ -148,6 +148,16 @@ export async function fixture() {
       if (!/^fixture-[a-z0-9.-]+$/i.test(name)) throw new Error('invalid_synthetic_name')
       files.set('/data/' + name, { mode: constants.S_IFREG | 0o644, bytes: contents })
     },
+    addTestDirectory(name) {
+      if (!/^fixture-[a-z0-9.-]+$/i.test(name)) throw new Error('invalid_synthetic_name')
+      files.set('/data/' + name, { mode: constants.S_IFDIR | 0o755 })
+      files.get('/data').mtime = (files.get('/data').mtime ?? 1000) + 1
+    },
+    removeTestDirectory(name) {
+      if (!/^fixture-[a-z0-9.-]+$/i.test(name)) throw new Error('invalid_synthetic_name')
+      files.delete('/data/' + name)
+      files.get('/data').mtime = (files.get('/data').mtime ?? 1000) + 1
+    },
     addNestedTestPhoto(name, contents) {
       if (!/^fixture-[a-z0-9.-]+$/i.test(name)) throw new Error('invalid_synthetic_name')
       if (!files.has('/data/nested')) files.set('/data/nested', { mode: constants.S_IFDIR | 0o755 })
