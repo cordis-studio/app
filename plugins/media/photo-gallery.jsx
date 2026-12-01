@@ -479,7 +479,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
     }, [optimisticPage, cursor])
     function saveFirst(page) {
       const store = storeRef.current
-      if (!store || savedFirst.current || !page?.entries?.length) return
+      if (directory || !store || savedFirst.current || !page?.entries?.length) return
       const entries = page.entries.filter(persistable)
       if (!entries.length) return
       savedFirst.current = true
@@ -488,12 +488,13 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
     }
     function updateFirst(page) {
       const store = storeRef.current
-      if (!store || !page?.entries?.length) return
+      if (directory || !store || !page?.entries?.length) return
       const entries = page.entries.filter(persistable).slice(0, pageSize)
       if (entries.length) void store.writeFirstPage({ sourceId: source.id, sourceLabel: source.label,
         cacheNamespace: source.cacheNamespace, entries }).catch(() => {})
     }
-    useEffect(() => { if (offlineStore && !optimisticPage && latestFresh.current) saveFirst(latestFresh.current) }, [offlineStore, optimisticPage])
+    useEffect(() => { if (!directory && offlineStore && !optimisticPage && latestFresh.current) saveFirst(latestFresh.current) },
+      [directory, offlineStore, optimisticPage])
     useEffect(() => {
       if (!optimisticPage || !offlineStore || typeof checkCached !== 'function') return
       const controller = new AbortController(), entries = optimisticPage.entries.filter(entry =>

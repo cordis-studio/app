@@ -181,8 +181,8 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
         <Button type="button" variant="outline" onClick={retryDirectories}>{t('media.retry')}</Button>
       </div>}
       <PhotoGallery key={JSON.stringify([source.id, directory])} source={source} directory={directory} sharedOnly={sharedOnly}
-        optimisticPage={directory ? null : cached?.page} offlineStore={directory ? null : cached?.store}
-        invalidatedEntries={directory ? [] : cached?.invalidated} checkCached={directory ? null : cached?.check}
+        optimisticPage={directory ? null : cached?.page} offlineStore={cached?.store}
+        invalidatedEntries={cached?.invalidated} checkCached={directory ? null : cached?.check}
         directories={ordinary} directoryLoading={state.phase === 'loading' || isFetching} initialListing={initialListing}
         directoryNextCursor={directoryNextCursor} directoryError={state.phase === 'unavailable' || directoryLoop} loadMoreDirectories={loadMoreDirectories}
         {...{ FilePage, renderToolbar, compact, toolbarActions, toolbarStatus }} galleryTrail={galleryTrail} onTrailChange={changeTrail}
