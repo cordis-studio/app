@@ -77,8 +77,12 @@ export function createUseOptimisticPhotoCache(React, bridge) {
     const latest = useRef(null); latest.current = { identity, sourceHint, blockedSource }
     function clearStore(store, code) {
       if (!store) return
-      pendingInvalidation.current = pendingInvalidation.current.catch(() => {}).then(() =>
-        code === 'session_invalid' ? store.invalidate() : store.invalidateSource()).catch(() => {})
+      // Invalidation must begin before React can dispose the old store; queue
+      // only the completion, not the security-sensitive invalidation itself.
+      let clearing
+      try { clearing = code === 'session_invalid' ? store.invalidate() : store.invalidateSource() }
+      catch { clearing = Promise.resolve() }
+      pendingInvalidation.current = Promise.allSettled([pendingInvalidation.current, clearing])
     }
     useEffect(() => {
       const controller = new AbortController()
