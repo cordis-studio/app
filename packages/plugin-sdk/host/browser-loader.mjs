@@ -24,6 +24,27 @@ export async function fetchLocalPlugins(fetcher = globalThis.fetch, { signal } =
   return payload.plugins
 }
 
+// Fetch static plugin assets concurrently, without evaluating modules or
+// changing the order in which plugins are mounted into the registry.
+export function preloadBrowserPlugin({ manifest: input, revision }, { document = globalThis.document } = {}) {
+  const manifest = validateManifest(input)
+  if (!manifest.entries.browser || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) {
+    throw new Error('Invalid installed browser plugin: ' + manifest.id)
+  }
+  const origin = new URL(document.URL).origin
+  const asset = file => new URL(pluginAssetPath(manifest.id, revision, file), origin).href
+  const links = []
+  const module = document.createElement('link')
+  module.rel = 'modulepreload'; module.href = asset(manifest.entries.browser); links.push(module)
+  for (const file of manifest.entries.styles) {
+    const style = document.createElement('link')
+    style.rel = 'preload'; style.as = 'style'; style.href = asset(file); links.push(style)
+  }
+  try { for (const link of links) document.head.append(link) }
+  catch (error) { for (const link of links) link.remove(); throw error }
+  return () => { for (const link of links) link.remove() }
+}
+
 export function createBrowserPluginLoader({ registry, document = globalThis.document }) {
   const plugins = new Map()
   let disposal

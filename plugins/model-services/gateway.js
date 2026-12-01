@@ -21,6 +21,7 @@ import { ModelEntitlementError, resolveModelEntitlements, modelEntitlementAllows
 import { registerModelGroupManagement } from './model-group-management.js'
 import { createModelCredentialUsage } from './model-personal-usage.js'
 import { PixaiLoraPolicyError, initializePixaiLoraPolicy, pixaiLoraRegistered, registerVerifiedPixaiLora } from './pixai-lora-policy.js'
+import { modelGroups } from './model-catalog.js'
 
 const permission = 'device:read'
 const endpoint = '/v1/plugins/model-services/v1'
@@ -102,6 +103,11 @@ function sanitizeUpstream(source, root) {
     capabilities: source.capabilities ?? ['chat'], modelCapabilities: source.modelCapabilities ?? {}, managementUrl: source.managementUrl ?? null,
     hasManagementCredential: Boolean(source.managementCredential), hasBalanceCredential: Boolean(source.balanceCredential), managed: source.managed === true,
     ...(source.localModelService === true && { localModelService: true }) }
+}
+function summarizeUpstream(source, root) {
+  const { models, modelNames, modelDescriptions, modelCapabilities, fishTtsModels, fishAsrModels,
+    fishMediaModels, pixaiLoraVersions, ...summary } = sanitizeUpstream(source, root)
+  return { ...summary, modelGroupCounts: modelGroups(source).map(({ category, ids }) => ({ category, count: ids.length })) }
 }
 function sanitizeKey(key) {
   return { id: key.id, name: key.name, enabled: key.enabled, quotaTokens: key.quotaTokens,
@@ -653,8 +659,11 @@ export function registerModelGateway(ctx, { fetcher = fetch, isActiveUser, dataD
   }
   const overview = (root, canManage) => {
     const keys = root ? credentials.viewKeys(root) : []
+    const visibleUpstreams = root?.upstreams.filter(source => source.localModelService !== true && !(source.managed === true && !source.enabled)) ?? []
     return { available, canManage, endpoint, managedAvailable: Boolean(dataDirectory),
+    ...(available && canManage && { upstreamSummaryVersion: 1 }),
     counts: { upstreams: root?.upstreams.length ?? 0, enabledUpstreams: root?.upstreams.filter(row => row.enabled).length ?? 0,
+      visibleUpstreams: visibleUpstreams.length, enabledVisibleUpstreams: visibleUpstreams.filter(row => row.enabled).length,
       keys: keys.length,
       enabledKeys: keys.filter(row => row.enabled).length, requests: root?.totals.requests ?? 0 },
     usage: { promptTokens: root?.totals.promptTokens ?? 0, completionTokens: root?.totals.completionTokens ?? 0,
@@ -861,6 +870,22 @@ export function registerModelGateway(ctx, { fetcher = fetch, isActiveUser, dataD
     checkManager(principal)
     const root = read()
     return { canManage: true, upstreams: root.upstreams.map(source => sanitizeUpstream(source, root)) }
+  }))
+  route('gateway/upstreams-summary', { permission }, withErrors((_request, { principal }) => {
+    checkManager(principal)
+    const root = read()
+    return { canManage: true, upstreams: root.upstreams.map(source => summarizeUpstream(source, root)) }
+  }))
+  route('gateway/upstreams/:id/detail', { permission }, withErrors((_request, { principal, params }) => {
+    checkManager(principal)
+    const root = read(), source = root.upstreams.find(item => item.id === params.id)
+    if (!source) fail(404, 'not_found')
+    const selected = new Set(source.models), owners = new Map()
+    for (const item of root.upstreams) if (item.enabled) for (const model of new Set(item.models)) {
+      if (selected.has(model)) owners.set(model, (owners.get(model) ?? 0) + 1)
+    }
+    return { canManage: true, upstreams: [sanitizeUpstream(source, root)],
+      duplicateModels: [...owners].filter(([, count]) => count > 1).map(([model]) => model) }
   }))
   // A saved API credential is returned only for an explicit, reauthorized
   // manager action; OAuth tokens and managed proxy secrets are never exposed.

@@ -197,6 +197,9 @@
   border-radius: var(--radius, 6px);
   text-align: center;
 }
+/* Large grids retain their full DOM and keyboard targets, while the browser
+   defers layout and paint of tiles outside the viewport. */
+.storage-file-grid[data-large="true"] .storage-file-tile { content-visibility: auto; }
 .storage-file-tile:is(:hover, :focus-within, :has([aria-expanded="true"])) { background: var(--subtle); border-color: var(--border); }
 .storage-file-name {
   display: flex;

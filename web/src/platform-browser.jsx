@@ -7,7 +7,7 @@ import {
   Scissors, Search, ShieldCheck, Tag, Trash2, Unlink2, Upload, UserRound, UsersRound, X, ZoomIn, ZoomOut,
 } from 'lucide-react'
 import { createBrowserRegistry } from '@cordiss/plugin-sdk/host/browser'
-import { createBrowserPluginLoader, fetchLocalPlugins } from '@cordiss/plugin-sdk/host/loader'
+import { createBrowserPluginLoader, fetchLocalPlugins, preloadBrowserPlugin } from '@cordiss/plugin-sdk/host/loader'
 import { connectBrowserPluginHmr } from '@cordiss/plugin-sdk/host/dev-browser'
 import { useBrowserI18n } from '@cordiss/plugin-sdk/browser'
 import * as device from '@personal-platform/device-plugin/browser'
@@ -84,10 +84,16 @@ export function hostManagementLabels(t, configured = {}) {
 
 export async function createPlatformBrowser(host, { authOutcome } = {}) {
   const session = createSessionStore()
-  const externalPlugins = await fetchLocalPlugins().catch(() => [])
+  const controller = new AbortController()
+  // Subscribe before starting the request, so a logout in another tab during
+  // plugin initialization cannot leave a stale session snapshot.
+  const unsubscribeStartupSession = session.subscribe(() => {})
+  void session.me({ signal: controller.signal }).catch(() => {})
+  const externalPlugins = fetchLocalPlugins(undefined, { signal: controller.signal }).catch(() => [])
   const admitted = new Map()
   admitted.set('private-vault', [fileActionsScope])
-  const registry = await createBrowserRegistry({
+  let registry
+  try { registry = await createBrowserRegistry({
     localeStore,
     hostScopes,
     authorizeHostScope: (scope, id) => admitted.get(id)?.includes(scope) === true,
@@ -97,7 +103,7 @@ export async function createPlatformBrowser(host, { authOutcome } = {}) {
         id, scope: fileActionsScope, presentation: 'menu', permissions: [fileActionsPermission],
       })),
     ],
-  })
+  }) } catch (error) { controller.abort(); unsubscribeStartupSession(); throw error }
   const loader = createBrowserPluginLoader({ registry })
   const mountedExternal = new Map()
   let pendingPluginChange = Promise.resolve()
@@ -382,20 +388,27 @@ export async function createPlatformBrowser(host, { authOutcome } = {}) {
         }),
       })
     }
-    for (const plugin of externalPlugins) {
-      try {
-        await trackedLoader.mount(plugin)
-      } catch {
-        console.warn('CordisS could not activate a browser plugin')
+    const installed = await externalPlugins
+    const preloads = []
+    try {
+      for (const plugin of installed.slice(0, 8)) {
+        try { preloads.push(preloadBrowserPlugin(plugin)) } catch { /* Mount still validates the plugin. */ }
       }
-    }
+      for (const plugin of installed) {
+        try {
+          await trackedLoader.mount(plugin)
+        } catch {
+          console.warn('CordisS could not activate a browser plugin')
+        }
+      }
+    } finally { for (const dispose of preloads) dispose() }
   } catch (error) {
+    controller.abort(); unsubscribeStartupSession()
     await Promise.allSettled([loader.dispose(), ...cleanup.reverse().map(dispose => dispose())])
     await registry.dispose()
     throw error
   }
 
-  const controller = new AbortController()
   let currentSync = Promise.resolve()
   let development
   let checkingDevelopment
@@ -442,6 +455,8 @@ export async function createPlatformBrowser(host, { authOutcome } = {}) {
     })
   }
   const unsubscribeSession = session.subscribe(updateDevelopment)
+  unsubscribeStartupSession()
+  updateDevelopment()
   const refresh = () => { void session.me({ signal: controller.signal }).catch(() => {}) }
   function refreshWorkspace() {
     refresh()
@@ -449,7 +464,6 @@ export async function createPlatformBrowser(host, { authOutcome } = {}) {
   }
   window.addEventListener('focus', refreshWorkspace, { signal: controller.signal })
   window.addEventListener('online', refreshWorkspace, { signal: controller.signal })
-  refresh()
   return {
     registry, session, useSession, SignIn, PublicProfilePage, syncPlugins, refreshSession: refresh,
     async dispose() {

@@ -494,7 +494,7 @@ export const gatewayMessages = {
 }
 
 export function createGatewayPages({ React, ui, icons, useTranslation, useRevalidatedResource, LocalModelPage, request = requestModelServices }) {
-  const { useCallback, useEffect, useLayoutEffect, useState, useId, useRef } = React
+  const { useCallback, useEffect, useLayoutEffect, useMemo, useState, useId, useRef } = React
   const { Button, ConfirmAction, Dialog, DialogPanel, Popover, PopoverTrigger, PopoverContent, ResourceTable, StatusMessage, Select,
     Tabs, TabsList, TabsTrigger, TabsContent } = ui
   const ToolbarButton = ui.ToolbarButton ?? (({ label, icon: Icon, ...props }) => <Button {...props} type="button" size="icon" variant="ghost"
@@ -927,18 +927,24 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
       { back: helpOpen ? { label: t('gatewayHelpBack'), href: helpUrl(false), onActivate: event => showHelp(false, event) } : undefined })
     const resource = read('gateway/overview')
     const data = resource.state.value
-    const upstreamResource = read('gateway/upstreams', Boolean(data?.available && data.canManage))
-    const inventory = read('services', Boolean(data?.available && data.canManage))
     const counts = data?.counts ?? {}
-    const listedUpstreams = upstreamResource.state.value && inventory.state.value
+    const hasVisibleCounts = Number.isSafeInteger(counts.visibleUpstreams) && counts.visibleUpstreams >= 0 &&
+      Number.isSafeInteger(counts.enabledVisibleUpstreams) && counts.enabledVisibleUpstreams >= 0 &&
+      counts.enabledVisibleUpstreams <= counts.visibleUpstreams
+    const upstreamResource = read('gateway/upstreams', Boolean(data?.available && data.canManage && !hasVisibleCounts))
+    const inventory = read('services', Boolean(data?.available && data.canManage))
+    const listedUpstreams = !hasVisibleCounts && upstreamResource.state.value && inventory.state.value
       ? [...visibleGatewayUpstreams(upstreamResource.state.value.upstreams),
         ...(inventory.state.value.services ?? []).map(() => ({ enabled: true }))] : null
+    const localCount = inventory.state.value ? (inventory.state.value.services ?? []).length : null
+    const visibleEnabled = localCount !== null && hasVisibleCounts ? counts.enabledVisibleUpstreams + localCount :
+      listedUpstreams?.filter(item => item.enabled).length
+    const visibleTotal = localCount !== null && hasVisibleCounts ? counts.visibleUpstreams + localCount : listedUpstreams?.length ?? null
     const usage = data?.usage ?? {}
     const endpoint = data?.endpoint && new URL(data.endpoint, window.location.origin).href
     const helpEndpoint = endpoint ?? new URL('/v1/plugins/model-services/v1', window.location.origin).href
     const links = [
-      { path: 'upstreams', label: t('gatewayUpstreamCount'), value: listedUpstreams?.filter(item => item.enabled).length,
-        total: listedUpstreams?.length ?? null, Icon: Server },
+      { path: 'upstreams', label: t('gatewayUpstreamCount'), value: visibleEnabled, total: visibleTotal, Icon: Server },
       { path: 'keys', label: t('gatewayKeyCount'), value: counts.enabledKeys, total: counts.keys, Icon: KeyRound },
       { path: 'usage', label: t('gatewayRequestCount'), value: counts.requests, Icon: Activity },
     ]
@@ -1633,17 +1639,19 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
       document.addEventListener('visibilitychange', refresh)
       return () => { if (timer) clearTimeout(timer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh) }
     }, [priceNow])
-    const availableGroups = modelGroups(source)
-    const groups = category === 'all' ? availableGroups : availableGroups.filter(group => group.category === category)
-    const included = new Set(groups.flatMap(group => group.ids))
-    const metadata = new Map([...new Set(source.models ?? [])].map(id => [id, modelMetadata(source, id, priceNow)]))
+    const availableGroups = useMemo(() => modelGroups(source), [source])
+    const metadata = useMemo(() => new Map([...new Set(source.models ?? [])].map(id => [id, modelMetadata(source, id, priceNow)])), [source, priceNow])
     const needle = modelQuery.trim().toLocaleLowerCase(locale)
-    const rows = [...metadata.keys()].filter(id => included.has(id) && (!needle || [id, metadata.get(id).name, source.modelNames?.[id]]
-      .some(value => String(value ?? '').toLocaleLowerCase(locale).includes(needle)))).sort((left, right) => {
-      const first = metadata.get(left).releaseDate
-      const second = metadata.get(right).releaseDate
-      return first && second ? second.localeCompare(first) : first ? -1 : second ? 1 : 0
-    })
+    const rows = useMemo(() => {
+      const groups = category === 'all' ? availableGroups : availableGroups.filter(group => group.category === category)
+      const included = new Set(groups.flatMap(group => group.ids))
+      return [...metadata.keys()].filter(id => included.has(id) && (!needle || [id, metadata.get(id).name, source.modelNames?.[id]]
+        .some(value => String(value ?? '').toLocaleLowerCase(locale).includes(needle)))).sort((left, right) => {
+        const first = metadata.get(left).releaseDate
+        const second = metadata.get(right).releaseDate
+        return first && second ? second.localeCompare(first) : first ? -1 : second ? 1 : 0
+      })
+    }, [availableGroups, category, metadata, needle, source, locale])
     const pageSize = 100, pages = Math.max(1, Math.ceil(rows.length / pageSize)), currentPage = Math.min(page, pages - 1)
     const modalities = values => {
       const labels = { text: 'modelCategoryText', image: 'modelCategoryImage', audio: 'modelCategoryAudio',
@@ -1923,12 +1931,20 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
     const { t, locale } = useTranslation()
     const navigation = useWorkspaceNavigation()
     const overview = read('gateway/overview')
-    const resource = read('gateway/upstreams', Boolean(overview.state.value?.available && overview.state.value?.canManage))
-    const inventory = read('services')
-    const localSettings = read('local-settings', Boolean(inventory.state.value?.canConfigure))
     const [query, setQuery] = useState('')
     const [selectedId, setSelectedId] = useState(() => new URL(window.location.href).searchParams.get('model-upstream'))
     const [editor, setEditor] = useState(() => new URL(window.location.href).searchParams.get('model-upstream-editor'))
+    const sourceId = typeof selectedId === 'string' && /^[a-z0-9][a-z0-9._~-]{0,127}$/i.test(selectedId) ? selectedId : null
+    const summarySupported = overview.state.value?.upstreamSummaryVersion === 1
+    let resourcePath = 'gateway/upstreams'
+    if (summarySupported && sourceId) resourcePath = `gateway/upstreams/${sourceId}/detail`
+    else if (summarySupported && !query.trim() && (editor !== 'edit' || selectedId?.startsWith('inventory:'))) {
+      resourcePath = 'gateway/upstreams-summary'
+    }
+    const resource = read(resourcePath,
+      Boolean(overview.state.value?.available && overview.state.value?.canManage))
+    const inventory = read('services')
+    const localSettings = read('local-settings', Boolean(inventory.state.value?.canConfigure))
     const [editorOrigin, setEditorOrigin] = useState(() => new URL(window.location.href).searchParams.get('model-upstream-editor-from'))
     const [editorDirty, setEditorDirty] = useState(false)
     const [editorPending, setEditorPending] = useState(false)
@@ -1945,11 +1961,17 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
     const [preparing, setPreparing] = useState(false)
     const [prepareFailed, setPrepareFailed] = useState(false)
     const data = resource.state.value
-    const modelOwners = new Map()
-    for (const upstream of data?.upstreams ?? []) if (upstream.enabled) for (const id of new Set(upstream.models ?? [])) {
-      modelOwners.set(id, (modelOwners.get(id) ?? 0) + 1)
-    }
-    const duplicateModels = new Set([...modelOwners].filter(([, count]) => count > 1).map(([id]) => id))
+    const duplicateModels = useMemo(() => {
+      if (Array.isArray(data?.duplicateModels)) return new Set(data.duplicateModels)
+      const owners = new Map()
+      for (const upstream of data?.upstreams ?? []) if (upstream.enabled) for (const id of new Set(upstream.models ?? [])) {
+        owners.set(id, (owners.get(id) ?? 0) + 1)
+      }
+      return new Set([...owners].filter(([, count]) => count > 1).map(([id]) => id))
+    }, [data?.upstreams])
+    const groupCounts = useMemo(() => new Map((data?.upstreams ?? []).map(item => [item.id,
+      Array.isArray(item.modelGroupCounts) ? item.modelGroupCounts : modelGroups(item).map(group => ({ category: group.category, count: group.ids.length }))])),
+    [data?.upstreams])
     const localSources = (inventory.state.value?.services ?? []).map(service => {
       let port = null
       try { if (service.id === 'local' && service.clientEndpoint) port = Number(new URL(service.clientEndpoint).port) || null } catch { /* unavailable details remain empty */ }
@@ -1964,12 +1986,13 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
       item => [item.name, upstreamName(item, t), item.baseUrl, ...(item.models ?? [])])
     const selected = localSources.find(item => item.id === selectedId) ?? data?.upstreams?.find(item => item.id === selectedId) ??
       (optimistic?.id === selectedId ? optimistic : null)
+    const selectedGroups = useMemo(() => modelGroups(selected ?? {}), [selected])
     const hasProxyManagement = selected?.provider === 'cli-proxy' && selected.hasManagementCredential
     const hasDeepseekTools = providerBrand(selected) === 'deepseek'
     const visibleDetailTab = ['models', 'logs'].includes(detailTab) || detailTab === 'tools' && hasDeepseekTools ||
       hasProxyManagement && ['accounts', 'config', 'extensions', 'runtime', 'all'].includes(detailTab) ? detailTab : 'models'
     const visibleModelCategory = modelCategory === 'all' || modelCategory === 'lora' && selected?.provider === 'pixai' ||
-      modelGroups(selected ?? {}).some(group => group.category === modelCategory) ? modelCategory : 'all'
+      selectedGroups.some(group => group.category === modelCategory) ? modelCategory : 'all'
     const writable = overview.state.phase === 'ready' && resource.state.phase === 'ready' && overview.state.value?.available && data?.canManage
     if (data?.canManage || localCanConfigure) editorWasAuthorized.current = true
     const saveRef = useRef(null)
@@ -2044,7 +2067,8 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
       const from = item?.id && selectedId === item.id ? 'detail' : 'list'
       url.searchParams.set('model-upstream-editor-from', from)
       navigateView(url.pathname + url.search + url.hash)
-      setSelectedId(item?.id ?? null); setEditor(item?.id ? 'edit' : 'new'); setEditorOrigin(from); setEditorSnapshot(item ?? null); setEditorDirty(false)
+      setSelectedId(item?.id ?? null); setEditor(item?.id ? 'edit' : 'new'); setEditorOrigin(from)
+      setEditorSnapshot(item && Array.isArray(item.models) ? item : null); setEditorDirty(false)
     }
     function leaveEditorTo(id) {
       guard.ask(() => {
@@ -2167,7 +2191,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
           </>}</TabsList>
         <TabsContent value="models" className="gateway-upstream-detail-tab">
           <div className="gateway-model-browser"><div className="gateway-model-filters" role="toolbar" aria-label={t('modelFilterLabel')}>
-            {[{ category: 'all', Icon: LayoutGrid, label: t('modelFilterAll') }, ...modelGroups(selected).map(group => ({
+            {[{ category: 'all', Icon: LayoutGrid, label: t('modelFilterAll') }, ...selectedGroups.map(group => ({
               category: group.category, Icon: categoryIcons[group.category] ?? Layers, label: t(categoryLabels[group.category]),
             })), ...(selected.provider === 'pixai' ? [{ category: 'lora', Icon: icons.Lora ?? Layers, label: 'LoRA' }] : [])].map(({ category, Icon, label }) => <ToolbarButton key={category} label={label} icon={Icon}
               className="gateway-model-filter" data-selected={visibleModelCategory === category}
@@ -2207,7 +2231,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
           detail={query ? '' : t('gatewayNoUpstreamsDetail')}>{(writable || localCanConfigure) && !query &&
             <Button type="button" onClick={() => openEditor(null)}><Plus size={17} aria-hidden="true" />{t('gatewayAddUpstream')}</Button>}</Empty> :
           <ul className="gateway-cards gateway-upstream-cards" tabIndex={0}>{items.map(item => {
-            const groups = modelGroups(item).map(group => ({ category: group.category, count: number(group.ids.length, locale) }))
+            const groups = (groupCounts.get(item.id) ?? []).map(group => ({ category: group.category, count: number(group.count, locale) }))
             if (item.provider === 'pixai' && providerBrand(item) === 'pixai') {
               const count = item.pixaiLoraCount, displayed = count ? (count.exact ? '' : '≥') + number(count.value, locale) : '—'
               const image = groups.findIndex(group => group.category === 'image')

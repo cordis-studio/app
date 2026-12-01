@@ -119,6 +119,10 @@ function listHomeEntries(subjectId, signal, parentId) {
 }
 
 export async function readDirectoryPath({ ownerId, locationId, parts }, signal) {
+  signal.throwIfAborted()
+  // The file view loads the destination itself. Resolve only the ancestors
+  // needed to obtain signed IDs, avoiding a duplicate destination listing.
+  if (parts.length === 0) return []
   let trail = []
   const list = async parentId => {
     if (locationId) {
@@ -130,12 +134,12 @@ export async function readDirectoryPath({ ownerId, locationId, parts }, signal) 
     return listHomeEntries(ownerId, signal, parentId)
   }
   let entries = await list()
-  for (const name of parts) {
+  for (const [index, name] of parts.entries()) {
     signal.throwIfAborted()
     const entry = entries.find(item => item.kind === 'directory' && item.name === name)
     if (!entry) return null
     trail = [...trail, entry]
-    entries = await list(entry.id)
+    if (index + 1 < parts.length) entries = await list(entry.id)
   }
   return trail
 }
