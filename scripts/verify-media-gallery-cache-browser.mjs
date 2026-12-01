@@ -296,4 +296,37 @@ test('a large nested gallery builds a bounded whole-folder cache and recovers fr
   }, cacheModule)
   assert.deepEqual(cacheChecks, { newest: 'newest', isolated: null, largeCount: 2651, survives: true, cleared: true },
     'folder indexes are isolated, ordered, retained alongside thumbnails, and cleared on invalidation')
+
+  // During an application restart a transient conflict can temporarily block
+  // the selected source. It may return only after a new authorized source
+  // listing confirms that the account can still access it.
+  let conflictSent = false, denySource = false, deniedChecks = 0
+  const transientConflict = async route => {
+    const url = new URL(route.request().url())
+    if (!conflictSent && !url.searchParams.has('directory')) {
+      conflictSent = true; denySource = true
+      await route.fulfill({ status: 409, json: { error: 'conflict' } }); return
+    }
+    await route.continue().catch(() => {})
+  }
+  const withholdSource = async route => {
+    if (denySource) { deniedChecks++; await route.fulfill({ status: 200, json: { sources: [], canManageVirtual: true } }); return }
+    await route.continue().catch(() => {})
+  }
+  await page.route('**/v1/plugins/media/photo-directories?*', transientConflict)
+  await page.route('**/v1/plugins/media/photo-sources', withholdSource)
+  try {
+    await page.reload()
+    const navigationStart = await page.evaluate(() => performance.timeOrigin)
+    await page.getByText('暂时无法读取此位置。', { exact: true }).waitFor({ timeout: 10_000 })
+    await page.waitForTimeout(3500)
+    assert.ok(deniedChecks > 0, 'the source is rechecked after a transient failure')
+    assert.equal(await item('nested').count(), 0, 'an unconfirmed source remains blocked')
+    denySource = false
+    await item('nested').waitFor({ timeout: 25_000 })
+    assert.equal(await page.evaluate(() => performance.timeOrigin), navigationStart, 'the page recovers without a reload')
+  } finally {
+    await page.unroute('**/v1/plugins/media/photo-directories?*', transientConflict)
+    await page.unroute('**/v1/plugins/media/photo-sources', withholdSource)
+  }
 })

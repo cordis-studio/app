@@ -69,9 +69,17 @@ export function createUseOptimisticPhotoCache(React, bridge) {
     const [value, setValue] = useState(null)
     const [blockedSession, setBlockedSession] = useState(false)
     const [blockedSource, setBlockedSource] = useState(null)
+    const [recoveryGeneration, setRecoveryGeneration] = useState(0)
     const current = useRef(null)
     const sessionBlock = useRef(false)
     const previousIdentity = useRef(identity)
+    const pendingInvalidation = useRef(Promise.resolve())
+    const latest = useRef(null); latest.current = { identity, sourceHint, blockedSource }
+    function clearStore(store, code) {
+      if (!store) return
+      pendingInvalidation.current = pendingInvalidation.current.catch(() => {}).then(() =>
+        code === 'session_invalid' ? store.invalidate() : store.invalidateSource()).catch(() => {})
+    }
     useEffect(() => {
       const controller = new AbortController()
       let store, sourceId, unsubscribe
@@ -100,7 +108,7 @@ export function createUseOptimisticPhotoCache(React, bridge) {
           if (session) { sessionBlock.current = true; setBlockedSession(true) }
           else setBlockedSource(sourceId ?? event.sourceId ?? sourceHint)
           setValue(null); controller.abort()
-          if (store) void (session ? store.invalidate() : store.invalidateSource()).catch(() => {})
+          clearStore(store, session ? 'session_invalid' : 'source_access_revoked')
           return
         }
         if (['photo_unavailable', 'photo_changed'].includes(event.code) && store && event.sourceId === sourceId &&
@@ -153,15 +161,23 @@ export function createUseOptimisticPhotoCache(React, bridge) {
         }
       })()
       return () => { controller.abort(); try { unsubscribe() } catch {}; if (current.current === store) current.current = null; store?.close() }
-    }, [identity, enabled, sourceHint])
+    }, [identity, enabled, sourceHint, recoveryGeneration])
     function invalidate(code) {
       const session = code === 'session_invalid'
       if (session) { sessionBlock.current = true; setBlockedSession(true) }
       else setBlockedSource(value?.source?.id ?? sourceHint)
       setValue(null)
       const store = current.current
-      if (store) void store.applyRefreshOutcome(session ? 'session_invalid' : 'source_access_revoked').catch(() => {})
+      clearStore(store, session ? 'session_invalid' : 'source_access_revoked')
     }
-    return { value, blockedSession, blockedSource, invalidate }
+    async function restoreSource(id, checkedIdentity, signal) {
+      await pendingInvalidation.current
+      if (signal?.aborted || sessionBlock.current || latest.current?.identity !== checkedIdentity ||
+          latest.current?.sourceHint !== id || latest.current?.blockedSource !== id) return false
+      setBlockedSource(null)
+      setRecoveryGeneration(value => value + 1)
+      return true
+    }
+    return { value, blockedSession, blockedSource, invalidate, restoreSource }
   }
 }

@@ -246,6 +246,27 @@ export function createMediaPage({ React, ui, icons = {}, useSession, requestPlug
     }, [requestPlugin, sharedOnly])
     const { state: sourceState, refresh: refreshPhotoSources, isFetching: sourceFetching } =
       useRevalidatedResource(readPhotoSources, 45_000, { trackFetching: true })
+    const restoreSource = useRef(optimistic.restoreSource); restoreSource.current = optimistic.restoreSource
+    useEffect(() => {
+      const id = optimistic.blockedSource
+      if (!id || id !== sourceHint || optimistic.blockedSession) return
+      const controller = new AbortController()
+      let timer
+      async function retry() {
+        try {
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
+          const latest = await readPhotoSources(signal)
+          if (!controller.signal.aborted && latest.sources.some(source => source.id === id) &&
+              await restoreSource.current(id, photoIdentity, controller.signal)) {
+            if (!controller.signal.aborted) refreshPhotoSources()
+            return
+          }
+        } catch { /* A failed or revoked source stays blocked. */ }
+        if (!controller.signal.aborted) timer = setTimeout(retry, 15_000)
+      }
+      timer = setTimeout(retry, 2_000)
+      return () => { controller.abort(); clearTimeout(timer) }
+    }, [optimistic.blockedSource, optimistic.blockedSession, sourceHint, photoIdentity, readPhotoSources, refreshPhotoSources])
     const sources = sourceState.phase === 'ready' ? sourceState.value.sources : []
     const canManageVirtual = sourceState.phase === 'ready' && sourceState.value.canManageVirtual
     const sourceValue = requestedSource
