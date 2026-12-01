@@ -41,6 +41,20 @@ test('one authenticated first request projects folders and photos from one provi
   assert.equal(f.calls(), 2, 'completed requests do not share data')
 })
 
+test('larger pages are opt-in and preserve the default size for existing clients', async t => {
+  const f = fixture()
+  f.provider.list = async () => ({ entries: Array.from({ length: 130 }, (_, index) => ({
+    name: `fixture-${index}.jpg`, kind: 'file', size: 16, updatedAt: '2026-01-01T00:00:00.000Z',
+  })), nextCursor: null })
+  const catalog = createPhotoCatalog({ provider: f.provider }); t.after(() => catalog.close())
+  const request = args(new AbortController().signal)
+  assert.equal((await catalog.page(request)).entries.length, 60)
+  assert.equal((await catalog.page({ ...request, limit: 120 })).entries.length, 120)
+  assert.equal((await catalog.firstPage(request)).photos.entries.length, 60)
+  assert.equal((await catalog.firstPage({ ...request, photoLimit: 120 })).photos.entries.length, 120)
+  await assert.rejects(catalog.page({ ...request, limit: 121 }), error => error.code === 'invalid_input')
+})
+
 test('concurrent requests do not share data across authenticated requests', async t => {
   const gate = Promise.withResolvers(), f = fixture({ listGate: gate }), catalog = createPhotoCatalog({ provider: f.provider })
   t.after(() => catalog.close())

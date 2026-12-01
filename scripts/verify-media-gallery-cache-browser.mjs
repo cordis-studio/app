@@ -19,7 +19,7 @@ test('a nested gallery shows its own cached photos before refreshing and removes
   try { await identity.bootstrapAdministrator({ ...credentials, permissions: administratorPermissions }) } finally { identity.close() }
   const sftp = await fixture(), exif = photo(), original = Buffer.concat([exif.subarray(0, -2), jpeg.subarray(2)])
   sftp.addTestPhoto('fixture-root.jpg', original)
-  for (let i = 0; i < 63; i++) sftp.addNestedTestPhoto('fixture-nested-extra-' + String(i).padStart(2, '0') + '.jpg', original)
+  for (let i = 0; i < 123; i++) sftp.addNestedTestPhoto('fixture-nested-extra-' + String(i).padStart(3, '0') + '.jpg', original)
   sftp.addNestedTestPhoto('fixture-nested-keep.jpg', original)
   sftp.addNestedTestPhoto('fixture-nested-remove.jpg', original)
   let app, browser
@@ -60,7 +60,7 @@ test('a nested gallery shows its own cached photos before refreshing and removes
   const item = name => canvas.getByRole('button', { name, exact: true })
   await item('fixture-root.jpg').locator('img:not(.media-photo-loader)').waitFor()
   await item('nested').dblclick()
-  await item('fixture-nested-extra-00.jpg').waitFor()
+  await item('fixture-nested-extra-000.jpg').waitFor()
   for (let attempt = 0; attempt < 12 && !(await item('fixture-nested-keep.jpg').count()); attempt++) {
     await page.locator('.app-main').evaluate(element => { element.scrollTop = element.scrollHeight })
     await page.waitForTimeout(250)
@@ -83,6 +83,20 @@ test('a nested gallery shows its own cached photos before refreshing and removes
 
   await page.reload(); await item('nested').waitFor()
   sftp.removeNestedTestPhoto('fixture-nested-remove.jpg')
+  const liveKeep = Promise.withResolvers(), thumbnailRequests = new Set()
+  const observeRequest = request => {
+    if (new URL(request.url()).pathname.endsWith('/photo-thumbnail')) thumbnailRequests.add(request.url())
+  }
+  const observeResponse = async response => {
+    const pathname = new URL(response.url()).pathname
+    if (response.status() !== 200 || !['/v1/plugins/media/photos', '/v1/plugins/media/photo-directories'].includes(pathname)) return
+    try {
+      const value = await response.json(), rows = value.photos?.entries ?? value.entries
+      const keep = rows?.find(row => row.name === 'fixture-nested-keep.jpg')
+      if (keep?.thumbnailUrl) liveKeep.resolve(new URL(keep.thumbnailUrl, origin).href)
+    } catch {}
+  }
+  page.on('request', observeRequest); page.on('response', observeResponse)
   const gate = Promise.withResolvers(); let blocked = 0
   const holdNested = async route => {
     const url = new URL(route.request().url())
@@ -96,7 +110,7 @@ test('a nested gallery shows its own cached photos before refreshing and removes
   await page.route('**/v1/actions/media.photo-cache-check', holdNested)
   try {
     await item('nested').dblclick()
-    await item('fixture-nested-extra-62.jpg').waitFor({ timeout: 6000 })
+    await item('fixture-nested-extra-122.jpg').waitFor({ timeout: 6000 })
     await page.locator('.app-main').evaluate(element => { element.scrollTop = element.scrollHeight })
     await item('fixture-nested-keep.jpg').locator('img:not(.media-photo-loader)').waitFor({ timeout: 6000 })
     await item('fixture-nested-remove.jpg').locator('img:not(.media-photo-loader)').waitFor({ timeout: 6000 })
@@ -104,6 +118,12 @@ test('a nested gallery shows its own cached photos before refreshing and removes
   } finally { gate.resolve() }
   await item('fixture-nested-remove.jpg').waitFor({ state: 'detached', timeout: 15_000 })
   await item('fixture-nested-keep.jpg').waitFor()
+  const keepThumbnail = await Promise.race([liveKeep.promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('live cached photo was not revalidated')), 10_000))])
+  await item('fixture-nested-keep.jpg').scrollIntoViewIfNeeded()
+  await page.waitForTimeout(300)
+  assert.equal(thumbnailRequests.has(keepThumbnail), false, 'unchanged cached thumbnails do not download again')
+  page.off('request', observeRequest); page.off('response', observeResponse)
   await page.unroute('**/v1/plugins/media/photo-directories?*', holdNested)
   await page.unroute('**/v1/plugins/media/photos?*', holdNested)
   await page.unroute('**/v1/actions/media.photo-cache-check', holdNested)
@@ -117,4 +137,27 @@ test('a nested gallery shows its own cached photos before refreshing and removes
     await item('fixture-root.jpg').waitFor({ timeout: 6000 })
     assert.equal(await item('fixture-nested-keep.jpg').count(), 0, 'nested cache must not replace the root cache')
   } finally { rootGate.resolve() }
+  await page.unroute('**/v1/plugins/media/photo-directories?*', holdRoot)
+  await page.unroute('**/v1/plugins/media/photos?*', holdRoot)
+
+  // A server restart or an expired token must not strand a nested folder.
+  const recovered = Promise.withResolvers()
+  let staleDirectory = null
+  const expireOnce = async route => {
+    const url = new URL(route.request().url()), directory = url.searchParams.get('directory')
+    if (directory && !staleDirectory) {
+      staleDirectory = directory
+      await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'invalid_cursor' }) })
+      return
+    }
+    if (directory && directory !== staleDirectory) recovered.resolve(directory)
+    await route.continue().catch(() => {})
+  }
+  await page.route('**/v1/plugins/media/photo-directories?*', expireOnce)
+  await item('nested').dblclick()
+  const renewedDirectory = await Promise.race([recovered.promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('directory token was not renewed')), 10_000))])
+  assert.notEqual(renewedDirectory, staleDirectory)
+  await item('fixture-nested-keep.jpg').waitFor()
+  await page.unroute('**/v1/plugins/media/photo-directories?*', expireOnce)
 })

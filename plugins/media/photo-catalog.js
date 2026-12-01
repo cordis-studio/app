@@ -7,7 +7,7 @@ import { readCr3Thumbnail } from './cr3-preview.js'
 import { readJpegThumbnail } from './jpeg-thumbnail.js'
 import { photoCacheIdentity } from '../external-storage/cache-context.js'
 
-const maxPhotoPage = 60
+const maxPhotoPage = 120
 const maxProviderPage = 500
 const maxExamined = 1000
 const maxDepth = 32
@@ -255,7 +255,7 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
         seal('directory-cursor', principal, source, { parts, cursor: listing.nextCursor }) }
     } finally { release() }
   }
-  async function page({ principal, sourceId: id, directory, cursor, limit = maxPhotoPage, signal, reauthorize, virtualOnly = false }, internal) {
+  async function page({ principal, sourceId: id, directory, cursor, limit = 60, signal, reauthorize, virtualOnly = false }, internal) {
     validatePrincipal(principal)
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxPhotoPage) fault('invalid_input', 400)
     const task = signalFor(signal)
@@ -347,7 +347,8 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
   }
   // The two projections are built inside one authenticated HTTP request. No
   // listing is shared across requests, sessions, users, or permission scopes.
-  async function firstPage({ principal, sourceId, directory, signal, reauthorize, virtualOnly = false }) {
+  async function firstPage({ principal, sourceId, directory, photoLimit = 60, signal, reauthorize, virtualOnly = false }) {
+    if (!Number.isSafeInteger(photoLimit) || photoLimit < 1 || photoLimit > maxPhotoPage) fault('invalid_input', 400)
     const task = signalFor(signal), controller = new AbortController()
     const combinedSignal = AbortSignal.any([task, controller.signal])
     const release = await reservePage(principal, combinedSignal), reads = new Map()
@@ -361,7 +362,7 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
       return reads.get(k)
     } }
     try {
-      const common = { principal, sourceId, directory, signal: combinedSignal, reauthorize, virtualOnly }
+      const common = { principal, sourceId, directory, limit: photoLimit, signal: combinedSignal, reauthorize, virtualOnly }
       // Directory results must not wait for a slow photo cache or another
       // provider window. If projection is not ready immediately after the
       // first listing, return folders and let the caller fetch photos normally.

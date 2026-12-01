@@ -4,6 +4,7 @@ import { mediaFormat } from './formats.js'
 import { createPhotoCatalog, PhotoCatalogError } from './photo-catalog.js'
 
 const entryId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+const photoLimit = value => value === undefined || /^(?:[1-9]|[1-9][0-9]|1[01][0-9]|120)$/.test(value)
 const allowedStatuses = new Map([
   ['unauthenticated', 401],
   ['forbidden', 403],
@@ -158,15 +159,16 @@ export function createMediaPlugin({ origin, photoProvider } = {}) {
         return photos ? photos.sources({ principal, signal, reauthorize }) : { sources: [], canManageVirtual: false }
       }))
       ctx.platformRoutes.register('photo-directories', { permission }, guarded((_storage, principal, signal, request, _params, reauthorize) => {
-        const query = queryOf(request.url, ['source', 'directory', 'cursor', 'withPhotos'])
-        if (!query?.source || query.withPhotos !== undefined && (query.withPhotos !== '1' || query.cursor !== undefined)) return reject('invalid_input')
+        const query = queryOf(request.url, ['source', 'directory', 'cursor', 'withPhotos', 'photoLimit'])
+        if (!query?.source || query.withPhotos !== undefined && (query.withPhotos !== '1' || query.cursor !== undefined) ||
+            query.photoLimit !== undefined && (query.withPhotos !== '1' || !photoLimit(query.photoLimit))) return reject('invalid_input')
         if (!photos) return reject('not_found')
         const args = { principal, signal, sourceId: query.source, directory: query.directory, cursor: query.cursor, reauthorize }
-        return query.withPhotos ? photos.firstPage(args) : photos.directories(args)
+        return query.withPhotos ? photos.firstPage({ ...args, ...(query.photoLimit !== undefined && { photoLimit: Number(query.photoLimit) }) }) : photos.directories(args)
       }))
       ctx.platformRoutes.register('photos', { permission }, guarded((_storage, principal, signal, request, _params, reauthorize) => {
         const query = queryOf(request.url, ['source', 'directory', 'cursor', 'limit'])
-        if (!query?.source || query.limit !== undefined && !/^(?:[1-9]|[1-5][0-9]|60)$/.test(query.limit)) return reject('invalid_input')
+        if (!query?.source || !photoLimit(query.limit)) return reject('invalid_input')
         return photos ? photos.page({ principal, signal, sourceId: query.source, directory: query.directory, cursor: query.cursor,
           limit: query.limit === undefined ? 60 : Number(query.limit), reauthorize }) : reject('not_found')
       }))
@@ -197,15 +199,16 @@ export function createMediaPlugin({ origin, photoProvider } = {}) {
         return photos ? photos.sources({ principal, signal, reauthorize, virtualOnly: true }) : { sources: [], canManageVirtual: false }
       }))
       ctx.platformRoutes.register('shared-photo-directories', { permission: sharedPermission }, guarded((_storage, principal, signal, request, _params, reauthorize) => {
-        const query = queryOf(request.url, ['source', 'directory', 'cursor', 'withPhotos'])
-        if (!query?.source || query.withPhotos !== undefined && (query.withPhotos !== '1' || query.cursor !== undefined)) return reject('invalid_input')
+        const query = queryOf(request.url, ['source', 'directory', 'cursor', 'withPhotos', 'photoLimit'])
+        if (!query?.source || query.withPhotos !== undefined && (query.withPhotos !== '1' || query.cursor !== undefined) ||
+            query.photoLimit !== undefined && (query.withPhotos !== '1' || !photoLimit(query.photoLimit))) return reject('invalid_input')
         if (!photos) return reject('not_found')
         const args = { principal, signal, sourceId: query.source, directory: query.directory, cursor: query.cursor, reauthorize, virtualOnly: true }
-        return query.withPhotos ? photos.firstPage(args) : photos.directories(args)
+        return query.withPhotos ? photos.firstPage({ ...args, ...(query.photoLimit !== undefined && { photoLimit: Number(query.photoLimit) }) }) : photos.directories(args)
       }))
       ctx.platformRoutes.register('shared-photos', { permission: sharedPermission }, guarded((_storage, principal, signal, request, _params, reauthorize) => {
         const query = queryOf(request.url, ['source', 'directory', 'cursor', 'limit'])
-        if (!query?.source || query.limit !== undefined && !/^(?:[1-9]|[1-5][0-9]|60)$/.test(query.limit)) return reject('invalid_input')
+        if (!query?.source || !photoLimit(query.limit)) return reject('invalid_input')
         return photos ? photos.page({ principal, signal, sourceId: query.source, directory: query.directory, cursor: query.cursor,
           limit: query.limit === undefined ? 60 : Number(query.limit), reauthorize, virtualOnly: true }) : reject('not_found')
       }))

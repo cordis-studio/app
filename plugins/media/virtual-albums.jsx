@@ -82,11 +82,18 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
     FilePage, renderToolbar, compact, toolbarActions, toolbarStatus }) {
     const [trail, setTrail] = useState([]), [directoryCursors, setDirectoryCursors] = useState([null]), [directoryIndex, setDirectoryIndex] = useState(0)
     const [directoryData, setDirectoryData] = useState({ key: null, entries: [] }), [directoryLoop, setDirectoryLoop] = useState(false)
+    const [recovering, setRecovering] = useState(false)
     const requestedDirectories = useRef(new Set())
+    const recovery = useRef(null)
     const invalidateSource = useRef(common.onExplicitInvalid); invalidateSource.current = common.onExplicitInvalid
     const cursor = directoryCursors[directoryIndex]
     const directory = trail.at(-1)?.id ?? null
     const directoryKey = JSON.stringify([source.id, directory])
+    const currentKey = useRef(directoryKey); currentKey.current = directoryKey
+    useEffect(() => {
+      setRecovering(false)
+      return () => { recovery.current?.abort(); recovery.current = null }
+    }, [directoryKey])
     const cacheDirectoryKey = directory ? JSON.stringify(trail.map(item => item.label)) : null
     const [cachedDirectory, setCachedDirectory] = useState(null)
     useEffect(() => {
@@ -99,7 +106,46 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
     }, [cacheDirectoryKey, cached?.store])
     const initialListing = useMemo(() => createGalleryInitialRequest(signal => requestPlugin('media',
       sharedOnly ? 'shared-photo-directories' : 'photo-directories', { parameters: { source: source.id,
-        ...(directory && { directory }), withPhotos: '1' }, signal })), [requestPlugin, source.id, directory, sharedOnly])
+        ...(directory && { directory }), withPhotos: '1', photoLimit: '120' }, signal })), [requestPlugin, source.id, directory, sharedOnly])
+    const recoverDirectory = useCallback(() => {
+      if (!trail.length) return false
+      if (recovery.current) return true
+      const controller = new AbortController(), labels = trail.map(item => item.label), startKey = directoryKey
+      recovery.current = controller
+      setRecovering(true)
+      void (async () => {
+        const resolved = []
+        for (const label of labels) {
+          let cursor = null, found = null
+          const seen = new Set()
+          do {
+            const parent = resolved.at(-1)?.id
+            const value = await requestPlugin('media', sharedOnly ? 'shared-photo-directories' : 'photo-directories', {
+              parameters: { source: source.id, ...(parent && { directory: parent }), ...(cursor && { cursor }) },
+              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+            })
+            if (!value || !Array.isArray(value.entries) || value.entries.length > 500 ||
+                !(value.nextCursor === null || typeof value.nextCursor === 'string' && value.nextCursor.length > 0 && value.nextCursor.length <= 16384)) {
+              throw new TypeError('invalid_photo_directories')
+            }
+            found = value.entries.find(entry => entry?.kind === 'directory' && entry.label === label &&
+              typeof entry.id === 'string' && entry.id.length > 0 && entry.id.length <= 16384)
+            cursor = value.nextCursor
+            if (cursor && (seen.has(cursor) || seen.size >= 100)) throw new TypeError('invalid_photo_cursor')
+            if (cursor) seen.add(cursor)
+          } while (!found && cursor)
+          if (!found) throw new Error('photo_directory_unavailable')
+          resolved.push({ id: found.id, label })
+        }
+        if (!controller.signal.aborted && currentKey.current === startKey) {
+          requestedDirectories.current.clear(); setDirectoryLoop(false); setDirectoryCursors([null]); setDirectoryIndex(0)
+          setTrail(resolved)
+        }
+      })().catch(() => {}).finally(() => {
+        if (recovery.current === controller) { recovery.current = null; setRecovering(false) }
+      })
+      return true
+    }, [directoryKey, source.id, sharedOnly, trail])
     const readDirectories = useCallback(async signal => {
       let result
       try {
@@ -142,6 +188,9 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
       }
     }, [state.phase, state.code])
     useEffect(() => {
+      if (state.phase === 'unavailable' && state.code === 'invalid_cursor') recoverDirectory()
+    }, [state.phase, state.code, recoverDirectory])
+    useEffect(() => {
       if (state.phase !== 'ready') return
       setDirectoryData(previous => {
         const entries = previous.key === directoryKey ? [...previous.entries] : []
@@ -157,6 +206,7 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
     const ordinary = directoryData.key === directoryKey ? directoryData.entries : []
     function resetPages() { requestedDirectories.current.clear(); setDirectoryLoop(false); setDirectoryCursors([null]); setDirectoryIndex(0) }
     function retryDirectories() {
+      if (state.code === 'invalid_cursor' && recoverDirectory()) return
       if (directoryLoop || ['invalid_cursor', 'scan_expired', 'scan_capacity'].includes(state.code)) {
         if (cursor === null) { resetPages(); refresh() } else resetPages()
       } else refresh()
@@ -187,13 +237,13 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
       setTrail(next.slice(1).map(item => ({ id: item.id, label: item.name })))
     }
     return <>
-      {(state.phase === 'unavailable' || directoryLoop) && <div className="media-directory-error">
+      {!recovering && (state.phase === 'unavailable' || directoryLoop) && <div className="media-directory-error">
         <StatusMessage kind="error">{t('media.directoriesUnavailable')}</StatusMessage>
         <Button type="button" variant="outline" onClick={retryDirectories}>{t('media.retry')}</Button>
       </div>}
       <PhotoGallery key={JSON.stringify([source.id, directory])} source={source} directory={directory} sharedOnly={sharedOnly}
         optimisticPage={directory ? cachedDirectory?.key === cacheDirectoryKey ? cachedDirectory.page : null : cached?.page}
-        cacheDirectoryKey={cacheDirectoryKey} offlineStore={cached?.store}
+        cacheDirectoryKey={cacheDirectoryKey} offlineStore={cached?.store} onInvalidCursor={recoverDirectory}
         invalidatedEntries={cached?.invalidated} checkCached={cached?.check}
         directories={ordinary} directoryLoading={state.phase === 'loading' || isFetching} initialListing={initialListing}
         directoryNextCursor={directoryNextCursor} directoryError={state.phase === 'unavailable' || directoryLoop} loadMoreDirectories={loadMoreDirectories}

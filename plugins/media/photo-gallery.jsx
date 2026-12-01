@@ -1,4 +1,4 @@
-const pageSize = 60
+const pageSize = 120
 const autoOriginalLimit = 8 * 1024 ** 2
 const thumbnailDimension = 160
 const thumbnailItemLimit = 128 * 1024
@@ -215,46 +215,48 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
       onCacheState(cachedImage ? 'found' : hasLocalCache ? 'pending' : 'missing')
       if (!(url || hasLocalCache)) return
       const controller = new AbortController()
-      let fresh = false
-      if (hasLocalCache) void offlineStore.readThumbnail(sourceId, file.cacheId, file.cacheVersion).then(blob => {
-        if (controller.signal.aborted || fresh) return
-        const cached = blob && cache.put(cacheKey, blob)
-        if (cached) { setImage(cached); onCacheState('found') }
-        else if (!cachedImage) onCacheState('missing')
-      }).catch(() => { if (!controller.signal.aborted && !fresh && !cachedImage) onCacheState('missing') })
-      if (!url) return () => controller.abort()
       let release, temporary, rawUrl, directNode, networkDone = false
-      limiter(controller.signal).then(async done => {
-        release = done
-        if (controller.signal.aborted) return done()
-        try {
-          function loadDirect(target) {
-            networkDone = true
-            setLoading({ url: target, direct: true, release: done, controller,
-              attach(node) { if (node) directNode = node }, markFresh() { fresh = true }, temporary(value) { temporary = value },
-              clearRaw() { if (directNode) { directNode.removeAttribute('src'); directNode = null } } })
-          }
-          if (directRaster) { loadDirect(url); return }
-          let blob
-          try { blob = await readSmallRaster(url, controller.signal, { jpegOnly: embedded || dedicatedThumbnail }) }
-          catch (error) {
-            if (!dedicatedThumbnail || error?.status !== 415 || !file.safePreview) throw error
-            if (file.size == null || file.size > autoOriginalLimit) { loadDirect(file.safePreview); return }
-            blob = await readSmallRaster(file.safePreview, controller.signal)
-          }
-          networkDone = true
+      const cached = cachedImage ? Promise.resolve(cachedImage) : hasLocalCache ?
+        offlineStore.readThumbnail(sourceId, file.cacheId, file.cacheVersion).catch(() => null) :
+        Promise.resolve(null)
+      void cached.then(value => {
+        if (controller.signal.aborted) return
+        const thumbnail = cachedImage ? value : value && cache.put(cacheKey, value)
+        if (thumbnail) { setImage(thumbnail); onCacheState('found'); return }
+        onCacheState('missing')
+        if (!url) return
+        return limiter(controller.signal).then(async done => {
+          release = done
           if (controller.signal.aborted) return done()
-          rawUrl = URL.createObjectURL(blob)
-          setLoading({ url: rawUrl, release: done, controller, markFresh() { fresh = true }, temporary(value) { temporary = value },
-            clearRaw() { if (rawUrl) { URL.revokeObjectURL(rawUrl); rawUrl = null } } })
-        } catch (error) {
-          done()
-          if (!controller.signal.aborted) {
-            if ([401, 403, 404, 415].includes(error?.status)) { fresh = true; cache.remove(cacheKey); setImage(null); onCacheState('missing') }
-            else onThumbnailStatus(file.id, true)
-            onPreviewStatus(file.id, error?.code === 'unsupported' ? 'unsupported' : 'unavailable')
+          try {
+            function loadDirect(target) {
+              networkDone = true
+              setLoading({ url: target, direct: true, release: done, controller,
+                attach(node) { if (node) directNode = node }, temporary(value) { temporary = value },
+                clearRaw() { if (directNode) { directNode.removeAttribute('src'); directNode = null } } })
+            }
+            if (directRaster) { loadDirect(url); return }
+            let blob
+            try { blob = await readSmallRaster(url, controller.signal, { jpegOnly: embedded || dedicatedThumbnail }) }
+            catch (error) {
+              if (!dedicatedThumbnail || error?.status !== 415 || !file.safePreview) throw error
+              if (file.size == null || file.size > autoOriginalLimit) { loadDirect(file.safePreview); return }
+              blob = await readSmallRaster(file.safePreview, controller.signal)
+            }
+            networkDone = true
+            if (controller.signal.aborted) return done()
+            rawUrl = URL.createObjectURL(blob)
+            setLoading({ url: rawUrl, release: done, controller, temporary(value) { temporary = value },
+              clearRaw() { if (rawUrl) { URL.revokeObjectURL(rawUrl); rawUrl = null } } })
+          } catch (error) {
+            done()
+            if (!controller.signal.aborted) {
+              if ([401, 403, 404, 415].includes(error?.status)) { cache.remove(cacheKey); setImage(null); onCacheState('missing') }
+              else onThumbnailStatus(file.id, true)
+              onPreviewStatus(file.id, error?.code === 'unsupported' ? 'unsupported' : 'unavailable')
+            }
           }
-        }
+        })
       }).catch(() => {})
       return () => {
         controller.abort()
@@ -283,7 +285,6 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
         canvas.toBlob(blob => {
           pending.release(); pending.clearRaw()
           if (pending.controller.signal.aborted) return
-          pending.markFresh()
           let next = cache.put(cacheKey, blob)
           if (!next && blob && blob.size > 0 && blob.size <= thumbnailItemLimit) {
             next = URL.createObjectURL(blob); pending.temporary(next)
@@ -307,7 +308,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
             pending.handled = true; pending.clearRaw()
             void imageFailureStatus(pending.url, pending.controller.signal).then(status => {
               if (pending.controller.signal.aborted) return
-              if ([401, 403, 404, 415].includes(status)) { pending.markFresh(); cache.remove(cacheKey); setImage(null); onCacheState('missing') }
+              if ([401, 403, 404, 415].includes(status)) { cache.remove(cacheKey); setImage(null); onCacheState('missing') }
               else onThumbnailStatus(file.id, true)
               onPreviewStatus(file.id, status === 415 ? 'unsupported' : 'unavailable')
             }).finally(() => { pending.release(); if (!pending.controller.signal.aborted) setLoading(null) })
@@ -388,7 +389,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
   }
 
   return function PhotoGallery({ source, directory, sharedOnly = false, requestPlugin, t, locale, onLoadingChange, optimisticPage, offlineStore, cacheDirectoryKey,
-    invalidatedEntries, checkCached, onStaleChange, onExplicitInvalid, FilePage, renderToolbar, compact, directories = [],
+    invalidatedEntries, checkCached, onStaleChange, onExplicitInvalid, onInvalidCursor, FilePage, renderToolbar, compact, directories = [],
     directoryLoading = false, directoryNextCursor = null, directoryError = false, loadMoreDirectories, initialListing,
     galleryTrail = [], onTrailChange, listDirectories, onDirectoryOpen, toolbarActions = [], toolbarStatus }) {
     const [cursors, setCursors] = useState([null])
@@ -572,8 +573,14 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
       else setState({ phase: 'loading' })
       setPageError(null)
       setUpdating(true)
-      const readPage = () => requestPlugin('media', sharedOnly ? 'shared-photos' : 'photos', { parameters: { source: source.id, limit: pageSize, ...(directory && { directory }), ...(cursor !== null && { cursor }) },
-        signal: controller.signal })
+      const readPage = async () => {
+        const parameters = { source: source.id, limit: pageSize, ...(directory && { directory }), ...(cursor !== null && { cursor }) }
+        try { return await requestPlugin('media', sharedOnly ? 'shared-photos' : 'photos', { parameters, signal: controller.signal }) }
+        catch (error) {
+          if (controller.signal.aborted || error?.status !== 400) throw error
+          return requestPlugin('media', sharedOnly ? 'shared-photos' : 'photos', { parameters: { ...parameters, limit: 60 }, signal: controller.signal })
+        }
+      }
       const initial = cursor === null ? initialListing?.('photos', controller.signal) : null
       const request = initial ? initial.then(value => value ?? readPage()).catch(error => {
         if (!controller.signal.aborted && [400, 404, 405].includes(error?.status)) return readPage()
@@ -651,6 +658,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
             error?.status === 404 ? 'source_removed' :
             error?.status === 403 ? 'source_access_revoked' : null
         if (code) { thumbnails.clear(); accumulatedRef.current = []; setAccumulated([]); setState({ phase: 'unavailable' }); onExplicitInvalid?.(code); return }
+        if (error?.code === 'invalid_cursor') onInvalidCursor?.()
         if (old?.optimistic) {
           setState({ phase: 'page-error', value: old }); setListingFailed(true); setPageError(recovery)
           if (recovery === 'retry') retry = setTimeout(() => { setPageError(null); setGeneration(value => value + 1) }, 45_000)
@@ -755,7 +763,8 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
       {state.phase === 'unavailable' && <Button type="button" variant="outline" onClick={refresh}>{t('media.refresh')}</Button>}
       {pageError && <div className="media-page-error"><StatusMessage kind="error">{t('media.moreLoadFailed')}</StatusMessage>
         <Button type="button" variant="outline" onClick={() => {
-          if (pageError === 'restart') restartScan(); else { setPageError(null); setGeneration(value => value + 1) }
+          if (pageError === 'restart') { if (!onInvalidCursor?.()) restartScan() }
+          else { setPageError(null); setGeneration(value => value + 1) }
         }}>{t('media.retry')}</Button></div>}
       <div ref={sentinel} className="media-page-sentinel" aria-hidden="true" />
     </>
