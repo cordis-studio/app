@@ -147,6 +147,9 @@ async function connect(source, signal) {
           const actual = createHash('sha256').update(key).digest()
           return actual.length === expectedBytes.length && timingSafeEqual(actual, expectedBytes)
         } })
+      // SFTP makes many small request/response exchanges. Avoid delaying each
+      // operation behind TCP's packet coalescing on interactive listings.
+      client.setNoDelay(true)
     })
     signal.throwIfAborted()
     const sftp = await new Promise((resolve, reject) => {
