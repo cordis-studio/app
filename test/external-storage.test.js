@@ -11,7 +11,6 @@ import { openIdentityStore } from '@personal-platform/identity-plugin'
 import { normalizeExternalSources, projectWebDavListing } from '../plugins/external-storage/server.js'
 import { startApplication } from '../src/application.js'
 import { administratorPermissions } from '../src/configuration.js'
-import { maxDownloadBytes } from '../plugins/external-storage/transfer-limits.js'
 
 const sample = Buffer.from([67, 111, 114, 100, 105, 115, 83, 0, 255])
 function entry(href, props, status = '200 OK') {
@@ -43,15 +42,14 @@ test('WebDAV lists successful direct children and rejects declarations and paths
   assert.throws(() => normalizeExternalSources([{ id: 'bad', label: 'Bad', url: 'http://example.invalid/', subjects: ['user'] }]), /Invalid WebDAV URL/)
 })
 
-test('WebDAV preserves a known oversize even when its length is not a safe integer', () => {
-  const lengths = [String(maxDownloadBytes), String(maxDownloadBytes + 1), '9007199254740992', '9'.repeat(500), '', '-1']
+test('WebDAV keeps valid large sizes and treats unsafe or invalid lengths as unknown', () => {
+  const lengths = [String(32 * 1024 ** 2), String(33 * 1024 ** 2), '9007199254740991', '9007199254740992', '9'.repeat(500), '', '-1']
   const rows = lengths.map((length, index) => entry(`/vault/${index}.png`, `<d:resourcetype/><d:getcontentlength>${length}</d:getcontentlength>`))
   const entries = projectWebDavListing(document(rows), new URL('https://dav.invalid/vault/')).entries
-  assert.equal(entries[0].size, maxDownloadBytes)
-  assert.equal(entries[0].capabilities, undefined)
-  for (const index of [1, 2, 3]) assert.equal(entries[index].capabilities.download, false)
-  assert.equal(entries[2].size, null)
-  for (const index of [4, 5]) {
+  assert.equal(entries[0].size, 32 * 1024 ** 2)
+  assert.equal(entries[1].size, 33 * 1024 ** 2)
+  assert.equal(entries[2].size, Number.MAX_SAFE_INTEGER)
+  for (const index of [3, 4, 5, 6]) {
     assert.equal(entries[index].size, null)
     assert.equal(entries[index].capabilities, undefined)
   }

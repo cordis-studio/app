@@ -123,7 +123,7 @@ export function createActionPlatform(pluginScope) {
           const action = isActionId(id) && activeAction(id)
           return action ? policyFor(action) : null
         },
-      }, async (_request, { params, input: body, principal, reauthorize, signal }) => {
+      }, async (_request, { params, input: body, principal, reauthorize, signal, trustedOrigin, trustedTransport }) => {
         const action = activeAction(params.id)
         if (!action) return fail(404, 'not_found')
         if (!isJsonObject(body) || Object.keys(body).some(key => key !== 'input' && (!action.verification || key !== 'verification')) ||
@@ -139,7 +139,7 @@ export function createActionPlatform(pluginScope) {
 
         let result
         try {
-          result = await action.handler({ input: body.input, principal, reauthorize, signal })
+          result = await action.handler({ input: body.input, principal, reauthorize, signal, trustedOrigin, trustedTransport })
         } catch (error) {
           const failure = actionFailure(error)
           if (failure) return respond(failure.status, { error: failure.error })

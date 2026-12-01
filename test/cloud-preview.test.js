@@ -18,6 +18,7 @@ import { encodeGoogleSegment, projectGoogleEntry } from '../plugins/external-sto
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64')
 const signal = () => new AbortController().signal
+const bytes = async body => Buffer.isBuffer(body) ? body : Buffer.concat(await Array.fromAsync(body))
 
 test('33 MiB downloads start streaming before the provider finishes', { timeout: 5000 }, async () => {
   const google = { id: 'fixture-drive', type: 'google-drive', label: 'Fixture', subjects: ['alice'], revision: 1,
@@ -52,6 +53,38 @@ test('33 MiB downloads start streaming before the provider finishes', { timeout:
   }
   assert.equal(bodies, 2)
   for (const dispose of disposers) dispose?.()
+})
+
+test('streaming downloads withhold completion after revocation and reject truncated bodies', async t => {
+  const root = {}, state = { read: () => structuredClone(root), update: callback => callback(root) }
+  const routes = new Map(), disposers = []
+  let controller, allowed = true, truncate = false, unknownLength = false
+  const fetcher = async () => new Response(new ReadableStream({ start(value) {
+    controller = value; value.enqueue(new Uint8Array([1, 2, 3, 4]))
+    if (truncate) value.close()
+  } }), { headers: unknownLength ? {} : { 'Content-Length': '8' } })
+  const plugin = createExternalStoragePlugin({ sources: [{ id: 'fixture-dav', label: 'Fixture',
+    url: 'http://127.0.0.1/vault/', subjects: ['alice'] }], state, origin: 'http://localhost:3000', fetcher,
+    respond: (status, body, headers) => ({ status, body, headers }) })
+  plugin.apply({ effect(fn) { disposers.push(fn()) }, platformRoutes: { register(name, _options, handler) { routes.set(name, handler) } },
+    platformActions: { register() {} }, platformStorage: {}, platformTasks: {} })
+  t.after(() => { for (const dispose of disposers) dispose?.() })
+  const principal = { id: 'alice', kind: 'user', credential: { kind: 'session' }, permissions: ['storage:access', 'storage:read'] }
+  const context = { principal, signal: signal(), reauthorize: async () => allowed }
+  const get = () => routes.get('content')({ url: '/v1/plugins/external-storage/content?source=fixture-dav&path=file.bin' }, context)
+  const response = await get(), iterator = response.body[Symbol.asyncIterator]()
+  assert.deepEqual([...(await iterator.next()).value], [1, 2, 3, 4])
+  allowed = false; controller.enqueue(new Uint8Array([5, 6, 7, 8])); controller.close()
+  await assert.rejects(iterator.next(), error => error.code === 'forbidden')
+  allowed = true; truncate = true
+  await assert.rejects(bytes((await get()).body), error => error.code === 'invalid_response')
+  truncate = false; unknownLength = true
+  const unknown = (await get()).body[Symbol.asyncIterator]()
+  assert.deepEqual([...(await unknown.next()).value], [1, 2, 3])
+  controller.enqueue(new Uint8Array([5])); controller.close()
+  const remainder = []
+  for await (const chunk of { [Symbol.asyncIterator]: () => unknown }) remainder.push(...chunk)
+  assert.deepEqual(remainder, [4, 5])
 })
 
 test('thumbnail connection keys isolate users, grants and actual WebDAV credentials', () => {
@@ -242,9 +275,9 @@ test('Google capabilities and proxy responses do not expose OAuth or thumbnail l
   const thumb = await routes.get('thumbnail')({ url: `/v1/plugins/external-storage/thumbnail?${query}&version=7%3A3` }, ctx)
   assert.equal(thumb.status, 200); assert.equal(thumb.headers['Content-Type'], 'image/png')
   assert.equal(thumb.headers['X-Content-Type-Options'], 'nosniff'); assert.equal(thumb.headers['Cache-Control'], 'no-store')
-  assert.deepEqual(thumb.body, png); assert.equal(thumbnailCalls, 1)
+  assert.deepEqual(await bytes(thumb.body), png); assert.equal(thumbnailCalls, 1)
   const preview = await routes.get('preview')({ url: `/v1/plugins/external-storage/preview?${query}` }, ctx)
-  assert.equal(preview.status, 200); assert.deepEqual(preview.body, png)
+  assert.equal(preview.status, 200); assert.deepEqual(await bytes(preview.body), png)
   const cacheRoute = () => routes.get('thumbnail-cache-context')({ url: '/v1/plugins/external-storage/thumbnail-cache-context?source=gdrive-test' }, ctx)
   const beforeThumbnailFailure = (await cacheRoute()).thumbnailCache.namespace
   thumbnailMode = 'denied'

@@ -8,7 +8,7 @@ import { openIdentityStore } from '@personal-platform/identity-plugin'
 import { startApplication } from '../src/application.js'
 import { administratorPermissions } from '../src/configuration.js'
 
-test('media owns its library and delivers byte-range previews through CordisS', async t => {
+test('current file listings and media previews enforce access and support byte ranges', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'cordiss-media-'))
   let app
   t.after(async () => {
@@ -81,25 +81,20 @@ test('media owns its library and delivers byte-range previews through CordisS', 
   const picture = await upload('poster.png', 'a synthetic image fixture')
   const svg = await upload('not-a-preview.svg', '<svg/>')
 
-  assert.equal((await get('library', { cookie: null })).status, 401)
-  assert.equal((await get('library', { cookie: null, headers: { Authorization: 'Bearer ' + token } })).status, 403)
-  assert.equal((await get('library', { cookie: noRead })).status, 403)
-  const library = await (await get('library')).json()
-  assert.deepEqual(library.entries.map(entry => entry.mediaType).sort(), ['audio', 'image', 'video'])
-  const filtered = await (await get('library?type=video&q=COAST')).json()
-  assert.equal(filtered.truncated, false)
-  assert.equal(filtered.entries[0].id, file.id)
-  assert.deepEqual(filtered.entries[0].path, ['Holiday'])
-  assert.deepEqual((await (await get('library', { cookie: reader })).json()).entries, [])
+  assert.equal((await get('library')).status, 404, 'the old recursive library endpoint is retired')
+  assert.equal((await get('resume')).status, 404, 'the old resume endpoint is retired')
+  const listing = await (await request(storage + '/entries')).json()
+  assert.ok(listing.some(entry => entry.id === folder.id))
+  assert.ok(listing.some(entry => entry.id === audio.id))
+  assert.ok(listing.some(entry => entry.id === picture.id))
+  const children = await (await request(storage + '/entries?parentId=' + folder.id)).json()
+  assert.deepEqual(children.map(entry => entry.id), [file.id])
+  assert.equal((await get('content/' + file.id, { cookie: null })).status, 401)
+  assert.equal((await get('content/' + file.id, { cookie: null, headers: { Authorization: 'Bearer ' + token } })).status, 403)
+  assert.equal((await get('content/' + file.id, { cookie: noRead })).status, 403)
   assert.equal((await get('content/' + file.id, { cookie: reader })).status, 404)
   assert.equal((await get('content/' + svg.id)).status, 415)
-  assert.equal((await get('library?type=video&type=audio')).status, 400)
-  const resume = 'resume?ids=' + [file.id, audio.id, picture.id].join(',')
-  assert.deepEqual((await (await get(resume)).json()).entries.map(entry => entry.id), [file.id, audio.id])
-  assert.deepEqual(await (await get(resume, { cookie: reader })).json(), { entries: [] })
-  assert.equal((await get(resume, { cookie: noRead })).status, 403)
-  assert.equal((await get('resume?ids=not-an-id')).status, 400)
-  assert.equal((await get('resume?ids=' + Array(13).fill(file.id).join(','))).status, 400)
+  assert.equal((await get('content/' + file.id + '?extra=1')).status, 400)
 
   const full = await get('content/' + file.id)
   assert.equal(full.status, 200)
@@ -136,5 +131,5 @@ test('media owns its library and delivers byte-range previews through CordisS', 
     body: JSON.stringify({ id: audio.id }),
   })
   assert.equal(moved.status, 201)
-  assert.deepEqual((await (await get(resume)).json()).entries.map(entry => entry.id), [file.id])
+  assert.equal((await get('content/' + audio.id)).status, 404)
 })

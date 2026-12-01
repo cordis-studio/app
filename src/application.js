@@ -31,6 +31,7 @@ import { createDownloadsPlugin } from '../plugins/downloads/index.js'
 import * as externalStorage from '../plugins/external-storage/server.js'
 import { normalizeGoogleGatewayDnsTcp, requireGoogleApiResolution, requireGoogleImageResolution, validateGoogleEgress } from './google-egress.js'
 import { validateReleaseManagedPlugins } from './release-managed-plugins.js'
+import { readTrustedCacheProxyToken } from './trusted-cache-proxy.js'
 
 const vaultGrants = Object.freeze([
   'storage:read:plugin:private-vault',
@@ -237,8 +238,11 @@ export async function startApplication(inputConfig, options = {}) {
     dataRootLease = await acquireDataDirectoryLock(dataDirectory)
     preacquiredRuntimeLocks = await acquireStorageRuntimeLocks(dataDirectory)
     pluginState = await openPluginState(config.dataDirectory)
+    const trustedProxyToken = config.origin?.startsWith('https://') ? await readTrustedCacheProxyToken(dataDirectory) : undefined
+    const loopbackCache = config.allowLoopbackSecureContext ?? (process.env.CORDISS_ALLOW_LOOPBACK_SECURE_CONTEXT === '1')
     host = await createHost({ webRoot, pluginAssets: catalog.handle, devPlugins: development?.handle,
-      browserOrigin: config.origin, pluginState, inbox: { forPlugin(id) {
+      browserOrigin: config.origin, trustedProxyToken, allowLoopbackSecureContext: loopbackCache,
+      pluginState, inbox: { forPlugin(id) {
         if (!inbox) throw new Error('Platform inbox is unavailable')
         return inbox.forPlugin(id)
       } } })

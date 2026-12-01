@@ -1,5 +1,6 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
+import { timingSafeEqual } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { isDeepStrictEqual } from 'node:util'
@@ -290,7 +291,8 @@ function onResponseAuditComplete(response, startedMonotonic, complete) {
   if (response.destroyed) onClose()
 }
 
-export async function createHost({ webRoot, pluginAssets, devPlugins, browserOrigin, pluginState, inbox } = {}) {
+export async function createHost({ webRoot, pluginAssets, devPlugins, browserOrigin, pluginState, inbox,
+  trustedProxyToken, allowLoopbackSecureContext = false } = {}) {
   if (pluginAssets !== undefined && typeof pluginAssets !== 'function') {
     throw new TypeError('Plugin assets handler must be a function')
   }
@@ -298,6 +300,10 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
     throw new TypeError('Invalid plugin state provider')
   }
   if (inbox !== undefined && typeof inbox.forPlugin !== 'function') throw new TypeError('Invalid inbox provider')
+  if (trustedProxyToken !== undefined && (typeof trustedProxyToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(trustedProxyToken))) {
+    throw new TypeError('Invalid trusted proxy token')
+  }
+  if (typeof allowLoopbackSecureContext !== 'boolean') throw new TypeError('Invalid loopback cache policy')
   const context = new Context()
   const routes = new Set()
   const mounted = new Map()
@@ -307,6 +313,33 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
     ? `127.0.0.1${canonical.port ? ':' + canonical.port : ''}` : undefined
   let listening
   let closing
+
+  function trustedCacheTransport(request) {
+    const address = server.address()
+    const loopback = value => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(value)
+    if (!address || typeof address === 'string' || !loopback(address.address) ||
+        !loopback(request.socket.remoteAddress) || !loopback(request.socket.localAddress) ||
+        request.headersDistinct.host?.length !== 1 || typeof request.headers.host !== 'string' ||
+        !request.url.startsWith('/') || request.url.startsWith('//')) return { trustedOrigin: null, trustedTransport: null }
+    const host = request.headers.host
+    if (canonical?.protocol === 'https:' && canonical.origin === browserOrigin && host === canonical.host && trustedProxyToken) {
+      const values = request.headersDistinct['x-cordiss-proxy-proof']
+      const supplied = values?.length === 1 && typeof values[0] === 'string' ? Buffer.from(values[0]) : Buffer.alloc(0)
+      const expected = Buffer.from(trustedProxyToken)
+      if (supplied.length === expected.length && timingSafeEqual(supplied, expected)) {
+        return { trustedOrigin: canonical.origin, trustedTransport: 'https' }
+      }
+    }
+    if (allowLoopbackSecureContext) {
+      try {
+        const origin = new URL('http://' + host)
+        const allowed = ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname) && origin.host === host &&
+          Number(origin.port || 80) === address.port && (!canonical || canonical.protocol === 'http:' && canonical.origin === origin.origin)
+        if (allowed) return { trustedOrigin: origin.origin, trustedTransport: 'loopback-development' }
+      } catch { /* Unknown hosts are not trusted. */ }
+    }
+    return { trustedOrigin: null, trustedTransport: null }
+  }
 
   function getPluginId(ctx) {
     const id = ctx?.[pluginScope]
@@ -487,6 +520,7 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
   async function handle(request, response) {
     const startedAt = Date.now()
     const startedMonotonic = process.hrtime.bigint()
+    const transport = trustedCacheTransport(request)
     const path = request.url.split('?', 1)[0]
     if (serveWeb && loopbackAlias && isWorkspacePagePath(path) && request.method === 'GET' && request.headers.host === loopbackAlias) {
       return sendResult(response, httpResponse(302, undefined, { Location: new URL(request.url, canonical).href }))
@@ -606,7 +640,7 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
           route.bearer, route.apiKeyHeader, route.googleApiKeyHeader)
         : request
       const auditCredential = pluginCredentialAudit(route, response, startedMonotonic)
-      return await sendResult(response, await route.handler(requestView, {
+      const handlerContext = {
         principal: identityAccess?.principal ?? null,
         params,
         input,
@@ -614,7 +648,12 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
         signal,
         ...(auditCredential && { auditCredential }),
         ...(route.credentialMode && { checkPermission: access.checkPermission }),
-      }))
+      }
+      Object.defineProperties(handlerContext, {
+        trustedOrigin: { value: transport.trustedOrigin, enumerable: true },
+        trustedTransport: { value: transport.trustedTransport, enumerable: true },
+      })
+      return await sendResult(response, await route.handler(requestView, handlerContext))
     })
   }
 

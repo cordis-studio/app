@@ -7,7 +7,7 @@ import { normalizeDownloadOrigins } from '../plugins/downloads/index.js'
 
 const projectData = fileURLToPath(new URL('../data/', import.meta.url))
 const configKeys = new Set(['port', 'origin', 'dataDirectory', 'quotas', 'device', 'plugins', 'pluginStore', 'pluginHmr', 'oidcProviders',
-  'hostFiles', 'externalStorage', 'downloadOrigins', 'bindHost', 'proxyDnsSocket'])
+  'hostFiles', 'externalStorage', 'downloadOrigins', 'bindHost', 'proxyDnsSocket', 'allowLoopbackSecureContext'])
 
 export const administratorPermissions = Object.freeze([
   'actions:discover', 'example:read', 'device:read', 'docker:read', 'docker:manage',
@@ -36,6 +36,16 @@ export async function readConfiguration(env = process.env) {
   const origin = configuredOrigin === undefined ? undefined : new URL(configuredOrigin)
   if (origin && (!['http:', 'https:'].includes(origin.protocol) ||
       origin.href !== origin.origin + '/')) throw new Error('Invalid CordisS origin')
+  const loopbackEnv = env.CORDISS_ALLOW_LOOPBACK_SECURE_CONTEXT
+  if (loopbackEnv !== undefined && !['0', '1'].includes(loopbackEnv) ||
+      config.allowLoopbackSecureContext !== undefined && typeof config.allowLoopbackSecureContext !== 'boolean') {
+    throw new Error('Invalid loopback cache policy')
+  }
+  const allowLoopbackSecureContext = loopbackEnv === undefined ? config.allowLoopbackSecureContext === true : loopbackEnv === '1'
+  if (allowLoopbackSecureContext && (!['127.0.0.1', '::1'].includes(bindHost) || origin &&
+      (origin.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)))) {
+    throw new Error('Loopback cache policy requires a loopback HTTP listener')
+  }
   if (config.plugins !== undefined && (!Array.isArray(config.plugins) ||
       config.plugins.some(plugin => plugin?.trusted !== true || typeof plugin.directory !== 'string'))) {
     throw new Error('Local plugins require an explicitly trusted package directory')
@@ -54,6 +64,7 @@ export async function readConfiguration(env = process.env) {
   return {
     port: Number(rawPort),
     bindHost,
+    allowLoopbackSecureContext,
     ...(proxyDnsSocket && { proxyDnsSocket }),
     origin: origin?.origin ?? (Number(rawPort) === 0 ? undefined : `http://localhost:${Number(rawPort)}`),
     dataDirectory: resolve(env.CORDISS_DATA_DIR ?? config.dataDirectory ?? projectData),

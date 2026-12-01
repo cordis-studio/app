@@ -1,6 +1,7 @@
 // Targeted gallery cache check: build first, then run this file with node --test.
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -28,7 +29,8 @@ test('a large nested gallery builds a bounded whole-folder cache and recovers fr
       try { await app?.close(); await new Promise(done => sftp.server.close(done)) } finally { await rm(dir, { recursive: true, force: true }) }
     }
   })
-  app = await startApplication({ port: 0, bindHost: '127.0.0.1', dataDirectory: dir, pluginStore: [], hostFiles: [], externalStorage: [] },
+  app = await startApplication({ port: 0, bindHost: '127.0.0.1', allowLoopbackSecureContext: true,
+    dataDirectory: dir, pluginStore: [], hostFiles: [], externalStorage: [] },
     { verifySftpPolicy: async () => ({ allowed: true, stamp: 'a'.repeat(64) }),
       webRoot: pathToFileURL(resolve(process.env.CORDISS_TEST_WEB_ROOT ?? 'dist') + '/') })
   const origin = `http://127.0.0.1:${app.address.port}`
@@ -47,6 +49,20 @@ test('a large nested gallery builds a bounded whole-folder cache and recovers fr
   sftp.setPublicKey(source.publicKey)
   await action('sftp-activate', { id: source.id, revision: source.revision })
   const album = await action('photo-virtual-save', { source: source.id, label: 'Synthetic album', parts: ['data'], groupIds: [] })
+  async function cacheContext(headers = {}) {
+    return new Promise((resolve, reject) => {
+      const request = httpRequest(origin + '/v1/actions/media.photo-cache-context', { method: 'POST',
+        headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json', ...headers } }, response => {
+        const chunks = []; response.on('data', value => chunks.push(value)); response.on('end', () => {
+          try { assert.equal(response.statusCode, 200); resolve(JSON.parse(Buffer.concat(chunks)).result.thumbnailCache) } catch (error) { reject(error) }
+        })
+      })
+      request.on('error', reject); request.end(JSON.stringify({ input: { source: album.id } }))
+    })
+  }
+  assert.match((await cacheContext())?.key ?? '', /^[A-Za-z0-9_-]{43}$/)
+  assert.equal(await cacheContext({ Host: 'untrusted.example', 'X-Forwarded-Proto': 'https' }), null,
+    'unverified requests cannot obtain the photo cache key')
   const executablePath = process.env.CORDISS_CHROME_PATH ||
     (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined)
   browser = await chromium.launch(executablePath ? { executablePath, headless: true } : { channel: 'chrome', headless: true })

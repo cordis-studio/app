@@ -2,6 +2,7 @@ import { addAbortSignal } from 'node:stream'
 import { httpResponse } from '../../src/host.js'
 import { mediaFormat } from './formats.js'
 import { createPhotoCatalog, PhotoCatalogError } from './photo-catalog.js'
+import { permitsCacheKey } from '../../src/cache-transport.js'
 
 const entryId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const photoLimit = value => value === undefined || /^(?:[1-9]|[1-9][0-9]|1[01][0-9]|120)$/.test(value)
@@ -135,10 +136,13 @@ export function createMediaPlugin({ origin, photoProvider } = {}) {
           thumbnailCache: { anyOf: [object({ namespace: { type: 'string' }, key: { type: 'string' } }, ['namespace', 'key']), { type: 'null' }] },
           invalidated: { type: 'array', maxItems: 256, items: object({ cacheId: { type: 'string' }, cacheVersion: { type: 'string' } }, ['cacheId', 'cacheVersion']) } },
           ['sourceId', 'label', 'thumbnailCache', 'invalidated']),
-      }, async ({ input, principal, signal, reauthorize }) => {
+      }, async ({ input, principal, signal, reauthorize, trustedOrigin, trustedTransport }) => {
         if (principal?.kind !== 'user' || principal.credential?.kind !== 'session') actionError({ code: 'forbidden' })
-        try { return photos ? await photos.cacheContext({ principal, sourceId: input.source,
-          signal: AbortSignal.any([lifecycle.signal, signal]), reauthorize }) : { sourceId: null, label: null, thumbnailCache: null, invalidated: [] } }
+        try {
+          const result = photos ? await photos.cacheContext({ principal, sourceId: input.source,
+            signal: AbortSignal.any([lifecycle.signal, signal]), reauthorize }) : { sourceId: null, label: null, thumbnailCache: null, invalidated: [] }
+          return permitsCacheKey(trustedOrigin, trustedTransport) ? result : { ...result, thumbnailCache: null }
+        }
         catch (error) { actionError(error) }
       })
       ctx.platformActions.register('photo-cache-check', {

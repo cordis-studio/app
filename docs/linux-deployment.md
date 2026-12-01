@@ -19,6 +19,10 @@ docker run -d --name cordiss --restart unless-stopped \
 
 原生运行时默认只监听 `127.0.0.1`。部署者可用受信任的启动配置 `bindHost` 或环境变量 `CORDISS_BIND_HOST` 显式选择 `0.0.0.0`、`::` 或对应的回环地址，并设置 `CORDISS_ORIGIN`。容器镜像内部默认监听 `0.0.0.0`，是否暴露由端口映射和反向代理决定。
 
+浏览器持久加密缓存只在宿主能确认安全传输时获得密钥；普通 HTTP 仍能在线浏览，但不启用持久缓存。对于使用本机 HTTPS 网关且应用进程本身绑定回环地址的部署，可配置私有网关证明：应用数据目录中的 `.trusted-https-proxy` 必须是应用 UID 拥有、权限为 `0400` 或 `0600` 的普通文件，内容为 32 个随机字节的无填充 base64url；HTTPS 网关必须覆盖 `X-Cordiss-Proxy-Proof` 请求头为相同的证明，且不能让外部客户端直接连接后端。配置文件和证明不得公开或写入日志。当前 NAS 的受控配置步骤见[发布工具说明](../scripts/cordiss-release/README.md)。单纯从容器内 `0.0.0.0` 映射端口到宿主回环地址，不能证明容器内部请求来自可信网关。
+
+仅在直接绑定回环地址的本地开发环境，可在服务配置中显式设置 `allowLoopbackSecureContext: true`，或设置 `CORDISS_ALLOW_LOOPBACK_SECURE_CONTEXT=1`，允许 `http://localhost`、`http://127.0.0.1` 或 `http://[::1]` 使用加密缓存。不要在面向局域网的反向代理后启用此例外。
+
 ## 代理与平台能力
 
 容器镜像内置固定版本的 Linux Mihomo；安装并启用代理服务插件后，CordisS 会按需启动托管服务。原生运行时需要提供与 Linux 架构匹配、由部署者信任的 Mihomo 可执行文件，并通过 `CORDISS_PROXY_MANAGED_ENGINE` 配置其绝对路径。服务以普通用户运行；默认不启用 TUN 或局域网监听。如果系统 DNS 返回 fake-IP，可由宿主操作者通过 `proxyDnsSocket` 启动配置或 `CORDISS_PROXY_DNS_SOCKET` 指向可信的本机 Mihomo Unix 控制器套接字；CordisS 会查询真实地址，仍只使用公网解析结果。没有该配置时继续使用系统 DNS，不依赖 macOS 或 Clash Verge。

@@ -14,6 +14,7 @@ import { projectWebDavQuota, registerExternalQuota } from './quota.js'
 import { openCacheSafety } from './cache-safety.js'
 import { openPhotoCacheSafety } from './photo-cache-safety.js'
 import { transferLength } from './transfer-response.js'
+import { cacheForTransport } from '../../src/cache-transport.js'
 import { listSftpDirectory, openSftpFile, sftpSegments, SftpReadError } from './sftp-readonly.js'
 import { authorizeSftpSource, registerSftpActions } from './sftp-sources.js'
 import { verifySftpDependencySeal } from '../../src/sftp-dependency-seal.js'
@@ -334,19 +335,30 @@ async function* trackImport(stream, size, signal, reportProgress, reauthorize) {
   await reportProgress({ phase: 'saving', completed: bytes, total: bytes })
 }
 
-async function* trackDownload(stream, signal, reauthorize) {
-  let pending, checked = 0
+async function* trackDownload(stream, signal, reauthorize, size) {
+  let pending, checked = 0, bytes = 0, first = true, lastCheck = performance.now()
   for await (const chunk of stream) {
     signal.throwIfAborted()
+    if (!(chunk instanceof Uint8Array) || !Number.isSafeInteger(bytes + chunk.byteLength) ||
+        size !== undefined && bytes + chunk.byteLength > size) throw new ExternalStorageError('invalid_response', 502)
+    bytes += chunk.byteLength
     checked += chunk.byteLength
-    if (checked >= transferStep) {
+    if (first || checked >= transferStep || performance.now() - lastCheck >= 5_000) {
       if (await reauthorize() !== true) throw new ExternalStorageError('forbidden', 403)
-      checked = 0
+      first = false; checked = 0; lastCheck = performance.now()
     }
-    if (pending) yield pending
-    pending = chunk
+    if (size === undefined) {
+      // With no declared length, retain only the final byte for the closing
+      // authorization check instead of holding an entire upstream chunk.
+      if (!chunk.byteLength) continue
+      if (pending) yield pending
+      if (chunk.byteLength > 1) yield chunk.subarray(0, -1)
+      pending = chunk.subarray(-1)
+    } else if (bytes < size) yield chunk
+    else pending = chunk
   }
   signal.throwIfAborted()
+  if (size !== undefined && bytes !== size) throw new ExternalStorageError('invalid_response', 502)
   if (await reauthorize() !== true) throw new ExternalStorageError('forbidden', 403)
   if (pending) yield pending
 }
@@ -753,7 +765,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
         })))
 
       function handler(download) {
-        return async (request, { principal, signal: requestSignal, reauthorize }) => {
+        return async (request, { principal, signal: requestSignal, reauthorize, trustedOrigin, trustedTransport }) => {
           let source, parts, snapshot
           try {
             const parsed = parameters(request, download, download ? [] : ['cursor']), id = parsed.id
@@ -828,15 +840,15 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
                     cache?.namespace !== cacheFor(principal, current)?.namespace) {
                   throw Object.assign(new Error('cache_context_changed'), { code: 'cache_context_changed', status: 409 })
                 }
-                return { ...result, ...(cache && { thumbnailCache: cache }) }
+                return { ...result, ...(cache && { thumbnailCache: cacheForTransport(cache, trustedOrigin, trustedTransport) }) }
               } finally { lease.release() }
             }
             let file
             try { file = source.type === 'google-drive' ? await google.openFile(source, parts, signal) : await openDavFile(fetcher, source, parts, signal) } catch (error) { lease.release(); throw error }
-            const { body, length } = file
+            const { body, length, size } = file
             const stream = Readable.from(trackDownload(body, signal, async () =>
               typeof reauthorize === 'function' && await reauthorize() === true &&
-              locations().some(item => item.id === source.id && canSee(principal, item) && sameConnection(item, source))), { objectMode: false })
+              locations().some(item => item.id === source.id && canSee(principal, item) && sameConnection(item, source)), size), { objectMode: false })
             stream.once('close', lease.release)
             const filename = encodeURIComponent(file.name ?? parts.at(-1)).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))
             return respond(200, stream, {
@@ -869,7 +881,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
       }
       ctx.platformRoutes.register('listing', { permission: 'storage:access' }, handler(false))
       ctx.platformRoutes.register('content', { permission: 'storage:access' }, handler(true))
-      ctx.platformRoutes.register('thumbnail-cache-context', { permission: 'storage:access' }, async (request, { principal, reauthorize }) => {
+      ctx.platformRoutes.register('thumbnail-cache-context', { permission: 'storage:access' }, async (request, { principal, reauthorize, trustedOrigin, trustedTransport }) => {
         try {
           const query = new URL(request.url, 'http://localhost').searchParams
           if ([...query.keys()].some(key => key !== 'source' || query.getAll(key).length !== 1)) throw invalidPath()
@@ -882,7 +894,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
           const current = locations().find(candidate => candidate.id === id && canSee(principal, candidate))
           if (!cache || !current || !sameConnection(source, current) || cache.namespace !== cacheFor(principal, current)?.namespace ||
               await reauthorize() !== true) return respond(403, { error: 'forbidden' })
-          return { thumbnailCache: cache }
+          return { thumbnailCache: cacheForTransport(cache, trustedOrigin, trustedTransport) }
         } catch (error) {
           if (['cache_context_changed', 'cache_instance_fenced'].includes(error?.code)) return respond(409, { error: 'conflict' })
           if (error instanceof ExternalStorageError) return respond(error.status, { error: error.code })

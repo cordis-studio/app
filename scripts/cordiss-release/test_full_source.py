@@ -1,4 +1,4 @@
-import ast,hashlib,json,os,pathlib,runpy,subprocess,tempfile,unittest
+import ast,base64,hashlib,json,os,pathlib,runpy,subprocess,tempfile,unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 from core import Journal,ReleaseError,cutover,write_json
@@ -8,6 +8,19 @@ from source_build import source_context,static_cache
 from target_image import transfer
 
 class FullSourceTests(unittest.TestCase):
+ def test_cache_gateway_proof_is_scoped_and_conflicts_are_rejected(self):
+  module=runpy.run_path(str(pathlib.Path(__file__).with_name('control')/'setup-cache-gateway.py'),run_name='cache_fixture')
+  token=base64.urlsafe_b64encode(b'a'*32).decode().rstrip('=')
+  config='location / {\n    proxy_pass http://cordiss_app;\n    proxy_set_header Host "nas.example:8443";\n}\n'
+  rendered=module['render_config'](config,'nas.example:8443',token)
+  self.assertEqual(rendered.count('proxy_set_header X-Cordiss-Proxy-Proof'),1)
+  self.assertEqual(module['render_config'](rendered,'nas.example:8443',token),rendered)
+  with self.assertRaisesRegex(ValueError,'unexpected_host'):module['render_config'](config,'other.example',token)
+  with self.assertRaisesRegex(ValueError,'conflicting_proof'):
+   module['render_config'](rendered,'nas.example:8443',base64.urlsafe_b64encode(b'b'*32).decode().rstrip('='))
+  with self.assertRaisesRegex(ValueError,'unexpected_upstream'):
+   module['render_config'](config.replace('http://cordiss_app','http://other'),'nas.example:8443',token)
+
  def test_target_image_stages_on_verified_encrypted_volume(self):
   with tempfile.TemporaryDirectory() as directory:
    root=pathlib.Path(directory);volume='d'*32
