@@ -170,8 +170,9 @@ function runHelper(binary, root, args, { signal, input, outputLimit, outputError
 // Only trusted startup configuration supplies absolute paths. Browser
 // operations use an inherited root descriptor and walk components one at a
 // time, excluding symbolic links and other mounts.
-export async function openHostDirectories(locations, { enableStreaming = false } = {}) {
-  if (typeof enableStreaming !== 'boolean') throw new TypeError('enableStreaming must be a boolean')
+export async function openHostDirectories(locations, { enableStreaming = false, sharedGroupMode = false, maxOperations = maxActiveOperations } = {}) {
+  if (typeof enableStreaming !== 'boolean' || typeof sharedGroupMode !== 'boolean' ||
+      !Number.isSafeInteger(maxOperations) || maxOperations < 1 || maxOperations > 32) throw new TypeError('Invalid host file options')
   const handles = new Map()
   const active = new Set()
   const closing = new AbortController()
@@ -236,7 +237,7 @@ export async function openHostDirectories(locations, { enableStreaming = false }
   async function operate(locationId, args, signal, { input, outputLimit = 0, outputError = 'unavailable', timeout = fileTimeoutMs } = {}) {
     const root = handles.get(locationId)
     if (!root) throw new HostDirectoryError('not_found')
-    if (closing.signal.aborted || signal?.aborted || active.size >= maxActiveOperations) {
+    if (closing.signal.aborted || signal?.aborted || active.size >= maxOperations) {
       throw new HostDirectoryError('unavailable')
     }
     const signals = [closing.signal, AbortSignal.timeout(timeout)]
@@ -261,7 +262,7 @@ export async function openHostDirectories(locations, { enableStreaming = false }
     if (!root) throw new HostDirectoryError('not_found')
     if (signal !== undefined && !(signal instanceof AbortSignal)) throw new HostDirectoryError('invalid_input')
     if (closing.signal.aborted || signal?.aborted) throw new HostDirectoryError('aborted')
-    if (!streamSupported || active.size >= maxActiveOperations ||
+    if (!streamSupported || active.size >= maxOperations ||
         activeUploads + activeDownloads >= HOST_FILE_MAX_STREAM_TRANSFERS ||
         kind === 'upload' && activeUploads >= HOST_FILE_MAX_STREAM_UPLOADS ||
         kind === 'download' && activeDownloads >= HOST_FILE_MAX_STREAM_DOWNLOADS) {
@@ -372,7 +373,7 @@ export async function openHostDirectories(locations, { enableStreaming = false }
         !validStreamInput(body)) throw new HostDirectoryError('invalid_input')
     if (size > HOST_FILE_STREAM_TRANSFER_LIMIT) throw new HostDirectoryError('too_large')
     const staging = '.cordiss-upload-' + randomBytes(16).toString('hex')
-    const operation = beginTransfer(locationId, 'upload', ['upload-stream', staging, String(size), ...parent, name], signal)
+    const operation = beginTransfer(locationId, 'upload', [sharedGroupMode ? 'upload-stream-shared' : 'upload-stream', staging, String(size), ...parent, name], signal)
     let iterator
     let total = 0, ready = false, decision = 'pending'
     let abortPromise
@@ -556,6 +557,42 @@ export async function openHostDirectories(locations, { enableStreaming = false }
       maxTransfers: streamSupported ? HOST_FILE_MAX_STREAM_TRANSFERS : 0 }),
     stageUpload,
     openDownload,
+    async photoList(locationId, path, cursor = 0, signal) {
+      if (!Array.isArray(path) || !Number.isSafeInteger(cursor) || cursor < 0) throw new HostDirectoryError('invalid_input')
+      const output = await operate(locationId, ['photo-list', String(cursor), ...path], signal, {
+        outputLimit: listingLimit, outputError: 'too_many_entries', timeout: listingTimeoutMs,
+      })
+      if (output.at(-1) !== 0) throw new HostDirectoryError('unavailable')
+      const start = output.lastIndexOf(0, output.length - 2) + 1
+      const meta = output.subarray(start, -1).toString('ascii').split('\t')
+      if (meta.length !== 11 || meta[0] !== 'v' || !['0', '1'].includes(meta[1]) ||
+          !/^\d+$/.test(meta[2]) || !Number.isSafeInteger(Number(meta[2])) || !['0', '1'].includes(meta[3]) ||
+          meta.slice(4).some(value => !/^-?\d+$/.test(value))) throw new HostDirectoryError('unavailable')
+      const { entries } = parseEntries(output.subarray(0, start))
+      return { entries: entries.map(({ capabilities, ...entry }) => entry),
+        nextCursor: meta[1] === '1' ? String(Number(meta[2])) : null,
+        ...(meta[3] === '1' && { directoryVersion: JSON.stringify(meta.slice(4)) }) }
+    },
+    async photoInfo(locationId, path, signal) {
+      if (!Array.isArray(path) || !path.length) throw new HostDirectoryError('invalid_input')
+      const output = (await operate(locationId, ['photo-info', ...path], signal, { outputLimit: 512 })).toString('ascii')
+      const match = /^(\d+)\t(-?\d+)\t([0-9_-]+)\n$/.exec(output)
+      if (!match || !Number.isSafeInteger(Number(match[1])) || !Number.isFinite(new Date(Number(match[2]) * 1000).valueOf())) {
+        throw new HostDirectoryError('unavailable')
+      }
+      return { size: Number(match[1]), updatedAt: new Date(Number(match[2]) * 1000).toISOString(), fingerprint: match[3] }
+    },
+    async photoRead(locationId, path, fingerprint, offset, length, signal) {
+      if (!Array.isArray(path) || !path.length || typeof fingerprint !== 'string' || !/^[0-9_-]{1,255}$/.test(fingerprint) ||
+          !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 || length > 65536) {
+        throw new HostDirectoryError('invalid_input')
+      }
+      const result = await operate(locationId, ['photo-read', fingerprint, String(offset), String(length), ...path], signal, {
+        outputLimit: length, outputError: 'unavailable',
+      })
+      if (result.length !== length) throw new HostDirectoryError('unavailable')
+      return result
+    },
     async list(locationId, path, signal) {
       const { entries } = await inspect(locationId, path, signal)
       return entries.map(({ capabilities, ...entry }) => entry)
@@ -567,7 +604,7 @@ export async function openHostDirectories(locations, { enableStreaming = false }
       })
     },
     async mkdir(locationId, parentPath, name, signal) {
-      await operate(locationId, ['mkdir', ...parentPath, name], signal)
+      await operate(locationId, [sharedGroupMode ? 'mkdir-shared' : 'mkdir', ...parentPath, name], signal)
     },
     async move(locationId, fromPath, toParentPath, name, signal) {
       await operate(locationId, ['move', String(fromPath.length), ...fromPath, ...toParentPath, name], signal)
@@ -579,7 +616,7 @@ export async function openHostDirectories(locations, { enableStreaming = false }
       if (!Buffer.isBuffer(bytes)) throw new HostDirectoryError('invalid_input')
       if (bytes.length > legacyTransferLimit) throw new HostDirectoryError('too_large')
       const staging = '.cordiss-upload-' + randomBytes(16).toString('hex')
-      await operate(locationId, ['upload', staging, String(bytes.length), ...parentPath, name], signal, { input: bytes })
+      await operate(locationId, [sharedGroupMode ? 'upload-shared' : 'upload', staging, String(bytes.length), ...parentPath, name], signal, { input: bytes })
     },
     close,
   }

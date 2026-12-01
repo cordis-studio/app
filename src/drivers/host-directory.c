@@ -297,6 +297,59 @@ static int list_directory(int directory, const struct mount_boundary *root, int 
     return result;
 }
 
+// Photo browsing is windowed. The cursor counts directory entries rather than
+// visible photographs, so directories containing unrelated files still make
+// bounded progress. A changed directory never advertises a stable version.
+static int photo_list(int directory, const struct mount_boundary *root, uintmax_t start)
+{
+    DIR *entries = fdopendir(directory);
+    if (!entries) { close(directory); return io_failure; }
+    struct stat before, after;
+    if (fstat(directory, &before) != 0 || printf("c\t0%c", '\0') < 0) {
+        closedir(entries); return io_failure;
+    }
+    uintmax_t position = 0, examined = 0, visible = 0;
+    int more = 0, result = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *candidate = readdir(entries);
+        if (!candidate) { if (errno) result = filesystem_failure(); break; }
+        if (!valid_component(candidate->d_name)) continue;
+        if (position < start) { position++; continue; }
+        if (visible >= 500 || examined >= 5000) { more = 1; break; }
+        position++; examined++;
+        struct stat details;
+        int failure;
+        int entry = entry_info(directory, candidate->d_name, root, &details, &failure);
+        if (entry == -1) continue;
+        close(entry);
+        int is_directory = S_ISDIR(details.st_mode);
+        if (!is_directory && (details.st_size < 0 || (uintmax_t)details.st_size > max_stream_file_bytes)) continue;
+        visible++;
+        if (printf("%c\t%" PRIdMAX "\t%" PRIuMAX "\t0\t%s%c", is_directory ? 'd' : 'f',
+                   (intmax_t)details.st_mtime, is_directory ? (uintmax_t)0 : (uintmax_t)details.st_size,
+                   candidate->d_name, '\0') < 0) { result = io_failure; break; }
+    }
+    after = before;
+    if (fstat(directory, &after) != 0) result = io_failure;
+#ifdef __APPLE__
+    struct timespec bm = before.st_mtimespec, am = after.st_mtimespec;
+    struct timespec bc = before.st_ctimespec, ac = after.st_ctimespec;
+#else
+    struct timespec bm = before.st_mtim, am = after.st_mtim;
+    struct timespec bc = before.st_ctim, ac = after.st_ctim;
+#endif
+    int stable = !result && before.st_dev == after.st_dev && before.st_ino == after.st_ino &&
+        before.st_size == after.st_size && bm.tv_sec == am.tv_sec && bm.tv_nsec == am.tv_nsec &&
+        bc.tv_sec == ac.tv_sec && bc.tv_nsec == ac.tv_nsec;
+    if (printf("v\t%d\t%" PRIuMAX "\t%d\t%" PRIuMAX "\t%" PRIuMAX "\t%" PRIdMAX
+               "\t%" PRIdMAX "\t%ld\t%" PRIdMAX "\t%ld%c", more, position, stable,
+               (uintmax_t)before.st_dev, (uintmax_t)before.st_ino, (intmax_t)before.st_size,
+               (intmax_t)bm.tv_sec, bm.tv_nsec, (intmax_t)bc.tv_sec, bc.tv_nsec, '\0') < 0) result = io_failure;
+    if (closedir(entries) != 0 || fflush(stdout) != 0) result = io_failure;
+    return result;
+}
+
 static int write_all(int destination, const char *bytes, size_t length)
 {
     for (size_t offset = 0; offset < length;) {
@@ -468,8 +521,67 @@ static int unchanged_file(const struct stat *a, const struct stat *b)
            a_ctime->tv_nsec == b_ctime->tv_nsec;
 }
 
+static int photo_fingerprint(const struct stat *info, char *output, size_t size)
+{
+#ifdef __APPLE__
+    struct timespec mt = info->st_mtimespec, ct = info->st_ctimespec;
+#else
+    struct timespec mt = info->st_mtim, ct = info->st_ctim;
+#endif
+    int count = snprintf(output, size, "%" PRIuMAX "_%" PRIuMAX "_%" PRIdMAX "_%" PRIdMAX
+                         "_%ld_%" PRIdMAX "_%ld", (uintmax_t)info->st_dev, (uintmax_t)info->st_ino,
+                         (intmax_t)info->st_size, (intmax_t)mt.tv_sec, mt.tv_nsec, (intmax_t)ct.tv_sec, ct.tv_nsec);
+    return count > 0 && (size_t)count < size;
+}
+
+// Open the requested file relative to the pinned root, without following links.
+// Range reads recheck the same inode and metadata both before and after reading.
+static int photo_file(int directory, const char *name, const struct mount_boundary *root,
+                      const char *expected, const char *offset_text, const char *length_text)
+{
+    int failure, entry = entry_info(directory, name, root, &(struct stat){0}, &failure);
+    if (entry == -1) return failure;
+    close(entry);
+    int file = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (file == -1) return filesystem_failure();
+    struct stat before, after;
+    char fingerprint[256], current[256];
+    int result = io_failure;
+    if (same_mount(file, root) && fstat(file, &before) == 0 && S_ISREG(before.st_mode) && before.st_nlink == 1 &&
+        before.st_size >= 0 && (uintmax_t)before.st_size <= max_stream_file_bytes &&
+        photo_fingerprint(&before, fingerprint, sizeof(fingerprint))) {
+        if (!expected) {
+            result = printf("%" PRIdMAX "\t%" PRIdMAX "\t%s\n", (intmax_t)before.st_size,
+                            (intmax_t)before.st_mtime, fingerprint) < 0 ? io_failure : 0;
+        } else {
+            char *end_offset, *end_length;
+            errno = 0;
+            uintmax_t offset = strtoumax(offset_text, &end_offset, 10);
+            uintmax_t length = strtoumax(length_text, &end_length, 10);
+            if (errno || !*offset_text || !*length_text || *offset_text == '-' || *length_text == '-' ||
+                *end_offset || *end_length || length > 65536 || offset > (uintmax_t)before.st_size ||
+                length > (uintmax_t)before.st_size - offset) result = invalid_path;
+            else if (strcmp(expected, fingerprint) != 0) result = name_conflict;
+            else {
+                char buffer[65536]; size_t done = 0;
+                while (done < length) {
+                    ssize_t n = pread(file, buffer + done, (size_t)length - done, (off_t)(offset + done));
+                    if (n <= 0) break;
+                    done += (size_t)n;
+                }
+                if (done == length && fstat(file, &after) == 0 && photo_fingerprint(&after, current, sizeof(current)) &&
+                    !strcmp(fingerprint, current) && unchanged_file(&before, &after))
+                    result = write_all(STDOUT_FILENO, buffer, done) == 0 ? 0 : io_failure;
+                else result = name_conflict;
+            }
+        }
+    }
+    close(file);
+    return result;
+}
+
 static int stream_upload(int directory, char **parent_parts, int parent_count, const char *name,
-                         const char *staging, const char *length, const struct mount_boundary *root)
+                         const char *staging, const char *length, const struct mount_boundary *root, int shared)
 {
     char *end;
     errno = 0;
@@ -492,6 +604,7 @@ static int stream_upload(int directory, char **parent_parts, int parent_count, c
         if (file >= 0 && fstat(file, &file_info) == 0 && S_ISREG(file_info.st_mode) && file_info.st_nlink == 1) {
             file_known = 1;
             result = stream_copy(STDIN_FILENO, file, expected);
+            if (!result && shared && fchmod(file, 0660) != 0) result = filesystem_failure();
             if (!result && fsync(file) != 0) result = filesystem_failure();
             if (!result && (fstat(file, &sealed) != 0 || !same_entry(&file_info, &sealed) ||
                             !S_ISREG(sealed.st_mode) || sealed.st_nlink != 1 ||
@@ -563,7 +676,7 @@ static int stream_download(int directory, const char *name, const struct mount_b
 }
 
 static int upload_entry(int directory, const char *name, const char *staging, const char *length,
-                        const struct mount_boundary *root)
+                        const struct mount_boundary *root, int shared)
 {
     char *end;
     unsigned long expected = strtoul(length, &end, 10);
@@ -592,6 +705,7 @@ static int upload_entry(int directory, const char *name, const char *staging, co
             result = filesystem_failure();
         } else {
             result = copy_file(STDIN_FILENO, file, (size_t)expected);
+            if (!result && shared && fchmod(file, 0660) != 0) result = filesystem_failure();
             if (!result && fsync(file) == -1)
                 result = filesystem_failure();
             if (close(file) == -1 && !result)
@@ -665,17 +779,31 @@ int main(int argc, char **argv)
         int directory = open_directory(arguments, count, &root, &result);
         return directory == -1 ? result : list_directory(directory, &root, strcmp(operation, "list-stream") == 0);
     }
+    if (strcmp(operation, "photo-list") == 0 && count >= 1) {
+        char *end;
+        errno = 0;
+        uintmax_t start = strtoumax(arguments[0], &end, 10);
+        if (errno || !*arguments[0] || *arguments[0] == '-' || *end || start > max_stream_file_bytes) return invalid_path;
+        int directory = open_directory(arguments + 1, count - 1, &root, &result);
+        return directory == -1 ? result : photo_list(directory, &root, start);
+    }
     if (strcmp(operation, "move") == 0)
         return move_entry(arguments, count, &root);
 
     const char *staging = NULL;
     const char *length = NULL;
-    int streaming = strcmp(operation, "upload-stream") == 0;
-    if ((strcmp(operation, "upload") == 0 || streaming) && count >= 2) {
+    const char *photo_expected = NULL, *photo_offset = NULL, *photo_length = NULL;
+    int shared = strcmp(operation, "upload-shared") == 0 || strcmp(operation, "upload-stream-shared") == 0 ||
+                 strcmp(operation, "mkdir-shared") == 0;
+    int streaming = strcmp(operation, "upload-stream") == 0 || strcmp(operation, "upload-stream-shared") == 0;
+    if ((strcmp(operation, "upload") == 0 || strcmp(operation, "upload-shared") == 0 || streaming) && count >= 2) {
         staging = arguments[0];
         length = arguments[1];
         arguments += 2;
         count -= 2;
+    } else if (strcmp(operation, "photo-read") == 0 && count >= 4) {
+        photo_expected = arguments[0]; photo_offset = arguments[1]; photo_length = arguments[2];
+        arguments += 3; count -= 3;
     }
     if (!count || !valid_component(arguments[count - 1]))
         return invalid_path;
@@ -688,19 +816,22 @@ int main(int argc, char **argv)
         result = download_entry(directory, name, &root);
     } else if (strcmp(operation, "download-stream") == 0) {
         result = stream_download(directory, name, &root);
+    } else if (strcmp(operation, "photo-info") == 0 || photo_expected) {
+        result = photo_file(directory, name, &root, photo_expected, photo_offset, photo_length);
     } else if (!can_add_entries(directory)) {
         result = access_denied;
-    } else if (strcmp(operation, "mkdir") == 0) {
-        result = mkdirat(directory, name, 0700) == 0 ? 0 : filesystem_failure();
+    } else if (strcmp(operation, "mkdir") == 0 || strcmp(operation, "mkdir-shared") == 0) {
+        if (shared) umask(0);
+        result = mkdirat(directory, name, shared ? 0770 : 0700) == 0 ? 0 : filesystem_failure();
     } else if (strcmp(operation, "remove") == 0) {
         struct stat details;
         result = require_mutable_source(directory, name, &root, &details);
         if (!result && unlinkat(directory, name, S_ISDIR(details.st_mode) ? AT_REMOVEDIR : 0) == -1)
             result = filesystem_failure();
     } else if (staging && streaming) {
-        result = stream_upload(directory, arguments, count - 1, name, staging, length, &root);
+        result = stream_upload(directory, arguments, count - 1, name, staging, length, &root, shared);
     } else if (staging) {
-        result = upload_entry(directory, name, staging, length, &root);
+        result = upload_entry(directory, name, staging, length, &root, shared);
     } else {
         result = invalid_path;
     }

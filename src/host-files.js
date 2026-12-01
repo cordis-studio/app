@@ -211,8 +211,9 @@ function errorResponse(error) {
   return httpResponse(statuses[code], { error: code })
 }
 
-export async function openHostFiles(input, { origin } = {}) {
-  const locations = validateHostFileLocations(input)
+export async function openHostFiles(input, { origin, localPhoto } = {}) {
+  const nativeLocations = validateHostFileLocations(input)
+  const locations = validateHostFileLocations([...nativeLocations, ...(localPhoto?.locations ?? [])])
   // Compile exact path components, not string prefixes. A node with children
   // also protects its ancestors from moving or deleting an excluded subtree.
   const exclusions = new Map(locations.map(location => {
@@ -227,7 +228,17 @@ export async function openHostFiles(input, { origin } = {}) {
     }
     return [location.id, root]
   }))
-  const directories = await openHostDirectories(locations, { enableStreaming: true })
+  const nativeDirectories = await openHostDirectories(nativeLocations, { enableStreaming: true })
+  let directories = nativeDirectories
+  if (localPhoto) {
+    const localIds = new Set(localPhoto.locations.map(location => location.id))
+    const local = localPhoto.bridge
+    const offered = nativeLocations.length ? nativeDirectories.streamCapabilities : local.streamCapabilities
+    directories = { streamCapabilities: offered, close: () => nativeDirectories.close() }
+    for (const method of ['list', 'inspect', 'download', 'openDownload', 'mkdir', 'move', 'remove', 'upload', 'stageUpload']) {
+      directories[method] = (locationId, ...args) => (localIds.has(locationId) ? local : nativeDirectories)[method](locationId, ...args)
+    }
+  }
   const offered = directories.streamCapabilities
   const streamLimit = hostDirectory.HOST_FILE_STREAM_TRANSFER_LIMIT
   let streamCapabilities

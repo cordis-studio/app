@@ -32,6 +32,7 @@ import * as externalStorage from '../plugins/external-storage/server.js'
 import { normalizeGoogleGatewayDnsTcp, requireGoogleApiResolution, requireGoogleImageResolution, validateGoogleEgress } from './google-egress.js'
 import { validateReleaseManagedPlugins } from './release-managed-plugins.js'
 import { readTrustedCacheProxyToken } from './trusted-cache-proxy.js'
+import { readLocalPhotoConfiguration } from './local-photo-configuration.js'
 
 const vaultGrants = Object.freeze([
   'storage:read:plugin:private-vault',
@@ -308,7 +309,10 @@ export async function startApplication(inputConfig, options = {}) {
         return lockedSession(principal)
       },
     })))
-    const hostFiles = await openHostFiles(config.hostFiles, { origin })
+    let localPhoto
+    try { localPhoto = await readLocalPhotoConfiguration(config.dataDirectory) }
+    catch { console.error('Local photo configuration is unavailable; local photo locations are disabled') }
+    const hostFiles = await openHostFiles(config.hostFiles, { origin, localPhoto })
     disposers.push(hostFiles.close)
     disposers.push(await host.mountPlugin('host-files', hostFiles.component))
     disposers.push(await host.mountPlugin('tasks', createTaskRoutesPlugin({
@@ -319,6 +323,7 @@ export async function startApplication(inputConfig, options = {}) {
     const externalStoragePlugin = externalStorage.createExternalStoragePlugin({
       sources: config.externalStorage, state: pluginState.forPlugin('external-storage'), respond: httpResponse, origin,
       getBackupDelegation: () => backupDelegation, internalEgress,
+      ...(localPhoto && { localPhoto }),
       ...(sftpPolicyField && { verifySftpPolicy: sftpPolicyField.value }),
       ...(googleApiResolution !== undefined && { googleApiResolution }),
       ...(googleImageResolution !== undefined && { googleImageResolution }),

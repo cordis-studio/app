@@ -380,7 +380,7 @@ async function* trackSftpDownload(stream, signal, reauthorize) {
   if (pending) yield pending
 }
 
-export function createExternalStoragePlugin({ sources, respond, state, origin, getBackupDelegation, fetcher = fetch, thumbnailTransport, internalEgress, googleApiResolution, googleImageResolution, verifySftpPolicy }) {
+export function createExternalStoragePlugin({ sources, respond, state, origin, getBackupDelegation, fetcher = fetch, thumbnailTransport, internalEgress, googleApiResolution, googleImageResolution, verifySftpPolicy, localPhoto }) {
   const guardedGoogle = internalEgress !== undefined
   if (googleApiResolution !== undefined && !['client-pinned', 'gateway-v1'].includes(googleApiResolution)) {
     throw new Error('invalid_google_resolution')
@@ -677,7 +677,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
       registerSftpActions(ctx, { store, settings, locations, manager, getManaged, commitSourceChange,
         verifyPolicy: verifySftpPolicy, ensureDependencies: ensureSftpDependencies })
       photoRuntime = createSftpPhotoProvider({ store, settings, locations, visible, verifyPolicy: verifySftpPolicy,
-        ensureDependencies: ensureSftpDependencies, leaseSource, photoSafety })
+        ensureDependencies: ensureSftpDependencies, leaseSource, photoSafety, localPhoto })
       registerPhotoSourceActions(ctx, { store, settings, manager, getManaged, commitSourceChange,
         verifyPolicy: verifySftpPolicy, ensureDependencies: ensureSftpDependencies, sameConnection })
       const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false })

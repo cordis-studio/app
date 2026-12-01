@@ -29,7 +29,18 @@ const connectionBinding = source => createHash('sha256').update(JSON.stringify([
 // Paths never leave the backend as cursor/item plaintext. A photo root is only
 // registered by a manager already entitled to its exact SFTP source.
 export function createSftpPhotoProvider({ store, settings, locations, visible, verifyPolicy, ensureDependencies, leaseSource,
-  photoSafety }) {
+  photoSafety, localPhoto }) {
+  function localRoot(source) {
+    const row = localPhoto?.roots.find(root => root.photoId === source.id)
+    if (row && row.canonicalRoot !== source.root.canonicalRoot) fail('conflict', 409)
+    return row ?? null
+  }
+  function localFailure(error) {
+    if (error?.name === 'AbortError') throw error
+    if (error instanceof SftpReadError) throw error
+    const status = { invalid_input: 400, not_found: 404, forbidden: 403, conflict: 409 }[error?.code]
+    throw new SftpReadError(status ? error.code : 'external_source_unavailable', status ?? 503)
+  }
   function roots(state) {
     const value = settings(state).photoSources ?? []
     if (!Array.isArray(value) || value.length > 128 || value.some(row => !row || !photoId.test(row.id) ||
@@ -68,7 +79,10 @@ export function createSftpPhotoProvider({ store, settings, locations, visible, v
     signal.throwIfAborted()
     const found = selected(principal, sourceId)
     if (!found) return null
-    await authorizeSftpSource(found.source, verifyPolicy, signal)
+    // A pinned local mount keeps the existing account/group grants and source
+    // revision binding, but does not depend on SSH availability or its policy.
+    if (!localRoot(found)) await authorizeSftpSource(found.source, verifyPolicy, signal)
+    else if (found.source.enabled !== true) fail('conflict', 409)
     signal.throwIfAborted()
     const current = selected(principal, sourceId)
     return current?.binding === found.binding ? found : null
@@ -154,11 +168,18 @@ export function createSftpPhotoProvider({ store, settings, locations, visible, v
     const value = await current(principal, source, signal)
     const lease = leaseSource(value.source.id, signal)
     try {
-      await ensureDependencies()
-      const scope = { rootParts: value.root.parts, canonicalRoot: value.root.canonicalRoot }
-      const result = await listSftpDirectory(value.source, sftpSegments([...value.root.parts, ...parts]), lease.signal, Number(cursor ?? 0), scope)
+      const local = localRoot(value)
+      let result
+      if (local) {
+        try { result = await localPhoto.bridge.photoList(local.locationId, parts, Number(cursor ?? 0), lease.signal) }
+        catch (error) { localFailure(error) }
+      } else {
+        await ensureDependencies()
+        const scope = { rootParts: value.root.parts, canonicalRoot: value.root.canonicalRoot }
+        result = await listSftpDirectory(value.source, sftpSegments([...value.root.parts, ...parts]), lease.signal, Number(cursor ?? 0), scope)
+      }
       await current(principal, source, lease.signal)
-      return { entries: result.entries, nextCursor: result.nextCursor === undefined ? null : String(result.nextCursor),
+      return { entries: result.entries, nextCursor: result.nextCursor == null ? null : String(result.nextCursor),
         ...(typeof result.directoryVersion === 'string' && { directoryVersion: result.directoryVersion }) }
     } finally { lease.release() }
   }
@@ -168,9 +189,17 @@ export function createSftpPhotoProvider({ store, settings, locations, visible, v
     const lease = leaseSource(value.source.id, signal)
     let file, handedOff = false
     try {
-      await ensureDependencies()
-      const scope = { rootParts: value.root.parts, canonicalRoot: value.root.canonicalRoot }
-      file = await openSftpFile(value.source, sftpSegments([...value.root.parts, ...parts]), lease.signal, scope)
+      const local = localRoot(value)
+      if (local) {
+        try {
+          const transfer = await localPhoto.bridge.openDownload(local.locationId, parts, { signal: lease.signal })
+          file = { body: transfer.stream }
+        } catch (error) { localFailure(error) }
+      } else {
+        await ensureDependencies()
+        const scope = { rootParts: value.root.parts, canonicalRoot: value.root.canonicalRoot }
+        file = await openSftpFile(value.source, sftpSegments([...value.root.parts, ...parts]), lease.signal, scope)
+      }
       await current(principal, source, lease.signal)
       const body = Readable.from((async function* () {
         try {
@@ -199,9 +228,31 @@ export function createSftpPhotoProvider({ store, settings, locations, visible, v
       try { await reader?.close() } finally { lease.release() }
     }
     try {
-      await ensureDependencies()
-      const scope={rootParts:value.root.parts,canonicalRoot:value.root.canonicalRoot}
-      reader=await openSftpRangeFile(value.source,sftpSegments([...value.root.parts,...parts]),lease.signal,scope)
+      const local = localRoot(value)
+      if (local) {
+        try {
+          const info = await localPhoto.bridge.photoInfo(local.locationId, parts, lease.signal)
+          if (info.size < 16) fail('unsupported_file_type', 415)
+          reader = {
+            size: info.size,
+            async readAt(offset, length) {
+              try { return await localPhoto.bridge.photoRead(local.locationId, parts, info.fingerprint, offset, length, lease.signal) }
+              catch (error) { localFailure(error) }
+            },
+            async verify() {
+              try {
+                const next = await localPhoto.bridge.photoInfo(local.locationId, parts, lease.signal)
+                if (next.fingerprint !== info.fingerprint) fail('conflict', 409)
+              } catch (error) { localFailure(error) }
+            },
+            async close() {},
+          }
+        } catch (error) { localFailure(error) }
+      } else {
+        await ensureDependencies()
+        const scope={rootParts:value.root.parts,canonicalRoot:value.root.canonicalRoot}
+        reader=await openSftpRangeFile(value.source,sftpSegments([...value.root.parts,...parts]),lease.signal,scope)
+      }
       await current(principal,source,lease.signal)
       async function verify(){ await reader.verify(); await current(principal,source,lease.signal) }
       handedOff=true
@@ -213,9 +264,17 @@ export function createSftpPhotoProvider({ store, settings, locations, visible, v
     const value = await current(principal, source, signal), lease = leaseSource(value.source.id, signal)
     let file
     try {
-      await ensureDependencies()
-      const scope = { rootParts: value.root.parts, canonicalRoot: value.root.canonicalRoot }
-      try { file = await openSftpFile(value.source, sftpSegments([...value.root.parts, ...parts]), lease.signal, scope) }
+      const local = localRoot(value)
+      try {
+        if (local) {
+          try { file = await localPhoto.bridge.photoInfo(local.locationId, parts, lease.signal) }
+          catch (error) { localFailure(error) }
+        } else {
+          await ensureDependencies()
+          const scope = { rootParts: value.root.parts, canonicalRoot: value.root.canonicalRoot }
+          file = await openSftpFile(value.source, sftpSegments([...value.root.parts, ...parts]), lease.signal, scope)
+        }
+      }
       catch (error) {
         if (lease.signal.aborted) lease.signal.throwIfAborted()
         if (['forbidden', 'not_found'].includes(error?.code)) return { state: 'photo_unavailable' }
@@ -225,7 +284,7 @@ export function createSftpPhotoProvider({ store, settings, locations, visible, v
       await current(principal, source, lease.signal)
       if (!Number.isSafeInteger(file.size) || file.size < 0 || typeof file.updatedAt !== 'string') fail('external_source_unavailable', 503)
       return { state: 'available', size: file.size, updatedAt: file.updatedAt }
-    } finally { file?.body.destroy(); lease.release() }
+    } finally { file?.body?.destroy(); lease.release() }
   }
   return Object.freeze({ sources, resolve, list, open, openRange, cache, check, recordOutcome, canManageVirtual: canManageVirtualPhotos })
 }

@@ -217,7 +217,7 @@ test('host file actions honor the location grant, current session and filesystem
   }
 
   const initial = await listing()
-  assert.deepEqual(initial.capabilities, { createDirectory: true, upload: true, moveInto: true })
+  assert.deepEqual(initial.capabilities, { createDirectory: true, upload: true, uploadSizeLimitKind: 'protocol', moveInto: true })
   assert.deepEqual(initial.entries[0].capabilities, { download: true, rename: true, move: true, delete: true })
   const restricted = await listing(readerCookie)
   assert.deepEqual(restricted.capabilities, { createDirectory: false, upload: false, moveInto: false })
