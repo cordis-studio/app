@@ -5,6 +5,7 @@ const thumbnailItemLimit = 128 * 1024
 const thumbnailCacheLimit = 8 * 1024 ** 2
 const thumbnailCountLimit = 80
 const emptyPageBudget = 3
+const maxCachedPhotos = 256
 
 function photoHref(value, source, id, sharedOnly = false, allowThumbnail = false) {
   if (typeof value !== 'string') return null
@@ -386,7 +387,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
     </Dialog>
   }
 
-  return function PhotoGallery({ source, directory, sharedOnly = false, requestPlugin, t, locale, onLoadingChange, optimisticPage, offlineStore,
+  return function PhotoGallery({ source, directory, sharedOnly = false, requestPlugin, t, locale, onLoadingChange, optimisticPage, offlineStore, cacheDirectoryKey,
     invalidatedEntries, checkCached, onStaleChange, onExplicitInvalid, FilePage, renderToolbar, compact, directories = [],
     directoryLoading = false, directoryNextCursor = null, directoryError = false, loadMoreDirectories, initialListing,
     galleryTrail = [], onTrailChange, listDirectories, onDirectoryOpen, toolbarActions = [], toolbarStatus }) {
@@ -420,6 +421,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
     const storeRef = useRef(offlineStore)
     storeRef.current = offlineStore
     const fresh = useRef(false)
+    const validated = useRef(new Set())
     const latestFresh = useRef(null)
     const firstFresh = useRef(null)
     const denied = useRef(new Set((invalidatedEntries ?? []).map(itemKey)))
@@ -432,7 +434,8 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
     useEffect(() => () => thumbnails.clear(), [thumbnails])
     useEffect(() => { onStaleChange?.(listingFailed || checkingFailed || thumbnailFailures.size > 0) },
       [listingFailed, checkingFailed, thumbnailFailures, onStaleChange])
-    useEffect(() => { onLoadingChange(state.phase === 'loading' || updating || checking) }, [state.phase, updating, checking, onLoadingChange])
+    useEffect(() => { onLoadingChange(!optimisticPage?.entries?.length && (state.phase === 'loading' || updating || checking)) },
+      [state.phase, updating, checking, optimisticPage, onLoadingChange])
     useEffect(() => () => onLoadingChange(false), [onLoadingChange])
     const cursor = cursors[index]
     function appendEntries(entries) {
@@ -479,22 +482,22 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
     }, [optimisticPage, cursor])
     function saveFirst(page) {
       const store = storeRef.current
-      if (directory || !store || savedFirst.current || !page?.entries?.length) return
+      if (!store || savedFirst.current || !page?.entries?.length) return
       const entries = page.entries.filter(persistable)
       if (!entries.length) return
       savedFirst.current = true
       void store.writeFirstPage({ sourceId: source.id, sourceLabel: source.label,
-        cacheNamespace: source.cacheNamespace, entries }).catch(() => { savedFirst.current = false })
+        cacheNamespace: source.cacheNamespace, entries }, cacheDirectoryKey).catch(() => { savedFirst.current = false })
     }
     function updateFirst(page) {
       const store = storeRef.current
-      if (directory || !store || !page?.entries?.length) return
-      const entries = page.entries.filter(persistable).slice(0, pageSize)
+      if (!store || !page?.entries?.length) return
+      const entries = page.entries.filter(persistable).slice(0, maxCachedPhotos)
       if (entries.length) void store.writeFirstPage({ sourceId: source.id, sourceLabel: source.label,
-        cacheNamespace: source.cacheNamespace, entries }).catch(() => {})
+        cacheNamespace: source.cacheNamespace, entries }, cacheDirectoryKey).catch(() => {})
     }
-    useEffect(() => { if (!directory && offlineStore && !optimisticPage && latestFresh.current) saveFirst(latestFresh.current) },
-      [directory, offlineStore, optimisticPage])
+    useEffect(() => { if (offlineStore && !optimisticPage && latestFresh.current) saveFirst(latestFresh.current) },
+      [cacheDirectoryKey, offlineStore, optimisticPage])
     useEffect(() => {
       if (!optimisticPage || !offlineStore || typeof checkCached !== 'function') return
       const controller = new AbortController(), entries = optimisticPage.entries.filter(entry =>
@@ -504,6 +507,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
       async function worker() {
         while (!controller.signal.aborted && index < entries.length) {
           const entry = entries[index++], key = itemKey(entry)
+          if (validated.current.has(key)) continue
           try {
             const result = await checkCached(entry, controller.signal)
             if (controller.signal.aborted) return
@@ -516,7 +520,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
               onExplicitInvalid?.(result.code); return
             } else if (result?.code === 'valid' && result.entry) {
               const candidate = validatePage({ entries: [result.entry], nextCursor: null }, source.id, sharedOnly).entries[0]
-              if (itemKey(candidate) === key) { updateCachedEntry(key, candidate); updateFirst(cache.current.get(null)) }
+              if (itemKey(candidate) === key) updateCachedEntry(key, candidate)
               else failed = true
             } else if (result?.code !== 'valid') failed = true
           } catch (error) {
@@ -579,6 +583,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
         if (controller.signal.aborted) return
         const page = validatePage(value, source.id, sharedOnly)
         page.entries = page.entries.filter(entry => !denied.current.has(itemKey(entry)))
+        for (const entry of page.entries) validated.current.add(itemKey(entry))
         fresh.current = true; latestFresh.current = page
         if (cursor === null) { firstFresh.current = null; cache.current.delete(livePage) }
         setListingFailed(false)
@@ -625,6 +630,12 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
           if (!display.optimistic) saveFirst(page)
         } else saveFirst(page)
         if (old?.optimistic && old.cachedFirst) updateFirst(display)
+        const store = storeRef.current
+        if (store && page.entries.length) {
+          const entries = mergePhotoRows(accumulatedRef.current, display.entries).filter(persistable).slice(0, maxCachedPhotos)
+          if (entries.length) void store.writeFirstPage({ sourceId: source.id, sourceLabel: source.label,
+            cacheNamespace: source.cacheNamespace, entries }, cacheDirectoryKey).catch(() => {})
+        }
         cache.current.delete(cursor); cache.current.set(cursor, display)
         while (cache.current.size > 2) cache.current.delete(cache.current.keys().next().value)
         setUpdating(false); show(display)
@@ -700,6 +711,10 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
       } else if (!directoryLoading) requestedDirectory.current = null
     }, [nearEnd, selected, state.phase, state.value?.nextCursor, updating, pageError,
       directoryNextCursor, directoryLoading, directoryError, loadMoreDirectories])
+    useEffect(() => {
+      if (!optimisticPage?.entries?.length || !fresh.current || selected || state.phase !== 'ready' || updating || pageError) return
+      if (optimisticPage.entries.some(entry => !validated.current.has(itemKey(entry)) && !denied.current.has(itemKey(entry)))) next()
+    }, [optimisticPage, selected, state.phase, state.value?.nextCursor, updating, pageError])
     const directoryRows = directories.map(entry => ({ id: 'gallery-directory:' + entry.id, name: entry.label,
       kind: 'directory', galleryDirectory: entry }))
     const photoRows = accumulated

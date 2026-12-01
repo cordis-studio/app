@@ -93,13 +93,25 @@ test('deferred work keeps its concurrency slot until cancellation settles', asyn
   t.after(() => { gate.resolve(null); catalog.close() })
   await catalog.firstPage(args(new AbortController().signal))
   await catalog.firstPage(args(new AbortController().signal))
-  await assert.rejects(catalog.firstPage(args(new AbortController().signal)), { code: 'unavailable' })
+  let finished = false
+  const waiting = catalog.firstPage(args(new AbortController().signal)).then(value => { finished = true; return value })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(finished, false, 'additional work waits instead of reporting an error')
   gate.resolve(null)
-  for (let attempt = 0; attempt < 100; attempt++) {
-    try { await catalog.directories(args(new AbortController().signal)); return }
-    catch (error) { if (error.code !== 'unavailable') throw error; await new Promise(resolve => setTimeout(resolve, 1)) }
-  }
-  assert.fail('canceled projection did not release its concurrency slot')
+  assert.ok((await waiting).entries.length)
+  assert.ok((await catalog.directories(args(new AbortController().signal))).entries.length)
+})
+
+test('an aborted queued request releases its place without blocking later listings', async t => {
+  const gate = Promise.withResolvers(), f = fixture({ listGate: gate }), catalog = createPhotoCatalog({ provider: f.provider })
+  t.after(() => { gate.resolve(); catalog.close() })
+  const first = catalog.firstPage(args(new AbortController().signal)), second = catalog.firstPage(args(new AbortController().signal))
+  while (f.calls() < 2) await new Promise(resolve => setTimeout(resolve, 1))
+  const controller = new AbortController(), third = catalog.firstPage(args(controller.signal))
+  controller.abort()
+  await assert.rejects(third)
+  gate.resolve(); await Promise.all([first, second])
+  assert.ok((await catalog.directories(args(new AbortController().signal))).entries.length)
 })
 
 test('frontend consumers share one in-flight request and cancellation is independent', async () => {

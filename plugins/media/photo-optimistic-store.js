@@ -7,11 +7,18 @@ import { clearThumbnailCache, denyThumbnailCacheEntry, filterDeniedThumbnailCach
 const firstPageKey = 'gallery:first-page:level:v1'
 const channelName = 'cordiss.photo-cache-session.v1'
 const maxThumbBytes = 128 * 1024
+const maxCachedEntries = 256
+
+function pageKey(directoryKey) {
+  if (directoryKey == null) return firstPageKey
+  if (typeof directoryKey !== 'string' || !directoryKey || directoryKey.length > 16384) throw new TypeError('invalid_directory_cache_key')
+  return 'gallery:directory:first-page:v1:' + directoryKey
+}
 
 function safePage(page) {
   if (!page || typeof page.sourceId !== 'string' || !page.sourceId || page.sourceId.length > 256 ||
       typeof page.sourceLabel !== 'string' || page.sourceLabel.length > 512 ||
-      !Array.isArray(page.entries) || page.entries.length > 60) throw new TypeError('invalid_page')
+      !Array.isArray(page.entries) || page.entries.length > maxCachedEntries) throw new TypeError('invalid_page')
   return { sourceId: page.sourceId, sourceLabel: page.sourceLabel,
     ...(typeof page.cacheNamespace === 'string' && page.cacheNamespace.length <= 256 && { cacheNamespace: page.cacheNamespace }),
     entries: page.entries.filter(entry => !entry?.name?.startsWith('._')).map(entry => {
@@ -44,6 +51,7 @@ export async function createOptimisticPhotoCache({ principalId, sourceId, source
   finally { hostSecret.fill(0) }
   const context = { namespace, key }, controller = new AbortController()
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(channelName) : null
+  const pageWrites = new Map()
   let active = true
   function snapshot() {
     if (!active || controller.signal.aborted || !context.key) throw new Error('cache_invalidated')
@@ -73,8 +81,10 @@ export async function createOptimisticPhotoCache({ principalId, sourceId, source
     channel?.postMessage({ kind: 'source', namespace })
     invalidateThumbnailNamespace(namespace); close(); await erase()
   }
-  async function readFirstPage() {
-    const ctx = snapshot(), listing = await readDirectoryCache(ctx, firstPageKey)
+  async function readFirstPage(directoryKey = null) {
+    const name = pageKey(directoryKey), pending = pageWrites.get(name)
+    if (pending) await pending.catch(() => {})
+    const ctx = snapshot(), listing = await readDirectoryCache(ctx, name)
     check()
     if (!listing) return null
     const entries = (listing.entries ?? []).map(entry => ({ ...entry, previewSupport: entry.capabilities?.previewSupport,
@@ -84,13 +94,19 @@ export async function createOptimisticPhotoCache({ principalId, sourceId, source
     check()
     return safe
   }
-  async function writeFirstPage(page) {
-    const value = safePage(page), ctx = snapshot()
+  async function writeFirstPage(page, directoryKey = null) {
+    const value = safePage(page), name = pageKey(directoryKey)
     if (value.sourceId !== sourceId) throw new TypeError('invalid_source')
     const entries = value.entries.map(entry => ({ ...entry, id: entry.cacheId, kind: 'file',
       capabilities: { previewSupport: entry.previewSupport ?? null, previewKind: entry.previewKind ?? null } }))
-    await writeDirectoryCache(ctx, firstPageKey, { entries, truncated: false }, controller.signal)
-    check()
+    const previous = pageWrites.get(name) ?? Promise.resolve()
+    const pending = previous.catch(() => {}).then(async () => {
+      const ctx = snapshot()
+      await writeDirectoryCache(ctx, name, { entries, truncated: false }, controller.signal)
+      check()
+    })
+    pageWrites.set(name, pending)
+    try { await pending } finally { if (pageWrites.get(name) === pending) pageWrites.delete(name) }
   }
   async function writeThumbnail(actualSource, id, version, canvas) {
     if (actualSource !== sourceId || typeof id !== 'string' || !id || typeof version !== 'string' || !version ||

@@ -87,6 +87,16 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
     const cursor = directoryCursors[directoryIndex]
     const directory = trail.at(-1)?.id ?? null
     const directoryKey = JSON.stringify([source.id, directory])
+    const cacheDirectoryKey = directory ? JSON.stringify(trail.map(item => item.label)) : null
+    const [cachedDirectory, setCachedDirectory] = useState(null)
+    useEffect(() => {
+      if (!cacheDirectoryKey || !cached?.store) { setCachedDirectory(null); return }
+      let current = true
+      void cached.store.readFirstPage(cacheDirectoryKey).then(page => {
+        if (current) setCachedDirectory({ key: cacheDirectoryKey, page })
+      }).catch(() => { if (current) setCachedDirectory(null) })
+      return () => { current = false }
+    }, [cacheDirectoryKey, cached?.store])
     const initialListing = useMemo(() => createGalleryInitialRequest(signal => requestPlugin('media',
       sharedOnly ? 'shared-photo-directories' : 'photo-directories', { parameters: { source: source.id,
         ...(directory && { directory }), withPhotos: '1' }, signal })), [requestPlugin, source.id, directory, sharedOnly])
@@ -122,7 +132,8 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
         return { id: entry.id, label: entry.label }
       }), nextCursor: result.nextCursor }
     }, [source.id, sharedOnly, directory, cursor, initialListing])
-    const { state, refresh, isFetching } = useRevalidatedResource(readDirectories, undefined, { trackFetching: true })
+    const { state, refresh, isFetching } = useRevalidatedResource(readDirectories, undefined,
+      { keepLastValue: true, timeoutMs: 15_000, trackFetching: true })
     useEffect(() => { onDirectoryLoading(state.phase === 'loading' || isFetching) }, [state.phase, isFetching, onDirectoryLoading])
     useEffect(() => () => onDirectoryLoading(false), [onDirectoryLoading])
     useEffect(() => {
@@ -181,8 +192,9 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
         <Button type="button" variant="outline" onClick={retryDirectories}>{t('media.retry')}</Button>
       </div>}
       <PhotoGallery key={JSON.stringify([source.id, directory])} source={source} directory={directory} sharedOnly={sharedOnly}
-        optimisticPage={directory ? null : cached?.page} offlineStore={cached?.store}
-        invalidatedEntries={cached?.invalidated} checkCached={directory ? null : cached?.check}
+        optimisticPage={directory ? cachedDirectory?.key === cacheDirectoryKey ? cachedDirectory.page : null : cached?.page}
+        cacheDirectoryKey={cacheDirectoryKey} offlineStore={cached?.store}
+        invalidatedEntries={cached?.invalidated} checkCached={cached?.check}
         directories={ordinary} directoryLoading={state.phase === 'loading' || isFetching} initialListing={initialListing}
         directoryNextCursor={directoryNextCursor} directoryError={state.phase === 'unavailable' || directoryLoop} loadMoreDirectories={loadMoreDirectories}
         {...{ FilePage, renderToolbar, compact, toolbarActions, toolbarStatus }} galleryTrail={galleryTrail} onTrailChange={changeTrail}

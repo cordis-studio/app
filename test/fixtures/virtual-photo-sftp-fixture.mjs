@@ -148,6 +148,15 @@ export async function fixture() {
       if (!/^fixture-[a-z0-9.-]+$/i.test(name)) throw new Error('invalid_synthetic_name')
       files.set('/data/' + name, { mode: constants.S_IFREG | 0o644, bytes: contents })
     },
+    addNestedTestPhoto(name, contents) {
+      if (!/^fixture-[a-z0-9.-]+$/i.test(name)) throw new Error('invalid_synthetic_name')
+      if (!files.has('/data/nested')) files.set('/data/nested', { mode: constants.S_IFDIR | 0o755 })
+      files.set('/data/nested/' + name, { mode: constants.S_IFREG | 0o644, bytes: contents })
+    },
+    removeNestedTestPhoto(name) {
+      if (!/^fixture-[a-z0-9.-]+$/i.test(name)) throw new Error('invalid_synthetic_name')
+      files.delete('/data/nested/' + name)
+    },
     populate(count) { for (let i = 0; i < count; i++) files.set('/entry-' + String(i).padStart(4, '0'),
       { mode: constants.S_IFREG | 0o644, bytes: Buffer.from('x') }) },
     counts: () => ({ authCount, openCount, readCount, liveClients:liveClients.size }), reads:()=>[...reads] }

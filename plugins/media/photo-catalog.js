@@ -52,6 +52,7 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
   const lifetime = new AbortController()
   let activePages = 0
   const owners = new Map()
+  const waitingPages = []
   let activeEmbedded = 0
   const embeddedOwners = new Map()
   let activeJpegThumbnails = 0
@@ -190,20 +191,50 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
     if (await reauthorize() !== true) fault('forbidden', 403)
     return { sources: result, canManageVirtual: typeof provider.canManageVirtual === 'function' && provider.canManageVirtual(principal) === true }
   }
-  function reservePage(principal) {
-    validatePrincipal(principal)
-    if (activePages >= maxConcurrentPages || (owners.get(principal.id) ?? 0) >= 2) fault('unavailable', 503)
-    activePages++; owners.set(principal.id, (owners.get(principal.id) ?? 0) + 1)
-    return () => {
-      activePages--
-      const remaining = (owners.get(principal.id) ?? 1) - 1
-      if (remaining) owners.set(principal.id, remaining); else owners.delete(principal.id)
+  function drainPages() {
+    for (let index = 0; index < waitingPages.length && activePages < maxConcurrentPages;) {
+      const item = waitingPages[index]
+      if (item.signal.aborted) {
+        waitingPages.splice(index, 1)
+        item.signal.removeEventListener('abort', item.cancel)
+        item.reject(item.signal.reason ?? new DOMException('Aborted', 'AbortError'))
+        continue
+      }
+      if ((owners.get(item.principal.id) ?? 0) >= 2) { index++; continue }
+      waitingPages.splice(index, 1)
+      item.signal.removeEventListener('abort', item.cancel)
+      activePages++; owners.set(item.principal.id, (owners.get(item.principal.id) ?? 0) + 1)
+      let released = false
+      item.resolve(() => {
+        if (released) return
+        released = true; activePages--
+        const remaining = (owners.get(item.principal.id) ?? 1) - 1
+        if (remaining) owners.set(item.principal.id, remaining); else owners.delete(item.principal.id)
+        drainPages()
+      })
     }
+  }
+  function reservePage(principal, signal) {
+    validatePrincipal(principal)
+    signal.throwIfAborted()
+    return new Promise((resolve, reject) => {
+      const item = { principal, signal, resolve, reject, cancel() {
+        const index = waitingPages.indexOf(item)
+        if (index < 0) return
+        waitingPages.splice(index, 1)
+        signal.removeEventListener('abort', item.cancel)
+        reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+        drainPages()
+      } }
+      waitingPages.push(item)
+      signal.addEventListener('abort', item.cancel, { once: true })
+      if (signal.aborted) item.cancel(); else drainPages()
+    })
   }
   const combinedRequest = Symbol('combined photo request')
   async function directories({ principal, sourceId: id, directory, cursor, signal, reauthorize, virtualOnly = false }, internal) {
     const task = signalFor(signal)
-    const release = internal?.token === combinedRequest ? () => {} : reservePage(principal)
+    const release = internal?.token === combinedRequest ? () => {} : await reservePage(principal, task)
     const list = internal?.token === combinedRequest ? internal.list : provider.list.bind(provider)
     try {
       const source = await resolve(principal, id, task, reauthorize, virtualOnly)
@@ -228,7 +259,7 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
     validatePrincipal(principal)
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxPhotoPage) fault('invalid_input', 400)
     const task = signalFor(signal)
-    const release = internal?.token === combinedRequest ? () => {} : reservePage(principal)
+    const release = internal?.token === combinedRequest ? () => {} : await reservePage(principal, task)
     const list = internal?.token === combinedRequest ? internal.list : provider.list.bind(provider)
     try {
       const source = await resolve(principal, id, task, reauthorize, virtualOnly)
@@ -319,7 +350,7 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
   async function firstPage({ principal, sourceId, directory, signal, reauthorize, virtualOnly = false }) {
     const task = signalFor(signal), controller = new AbortController()
     const combinedSignal = AbortSignal.any([task, controller.signal])
-    const release = reservePage(principal), reads = new Map()
+    const release = await reservePage(principal, combinedSignal), reads = new Map()
     let sharedSource, photoResult, photoSettled = false, released = false
     const releaseOnce = () => { if (!released) { released = true; release() } }
     const internal = { token: combinedRequest, list(input) {
