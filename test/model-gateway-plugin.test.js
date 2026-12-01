@@ -129,6 +129,16 @@ test('gateway keeps secrets and quotas in scoped encrypted state and proxies act
     name: 'No credential', baseUrl: upstreamUrl, credential: '', models: [], enabled: false,
   } })
   const noCredential = (await response.json()).upstream
+  const summaryResponse = await manage('gateway/upstreams-summary')
+  assert.equal(summaryResponse.status, 200)
+  const summary = await summaryResponse.json()
+  assert.equal(summary.upstreams.length, 2)
+  assert.equal(Object.hasOwn(summary.upstreams.find(item => item.id === addedSource.id), 'models'), false)
+  assert.equal(JSON.stringify(summary).includes(upstreamSecret), false)
+  const detailResponse = await manage(`gateway/upstreams/${addedSource.id}/detail`)
+  assert.equal(detailResponse.status, 200)
+  assert.deepEqual((await detailResponse.json()).upstreams[0].models, addedSource.models)
+  assert.equal((await manage('gateway/upstreams-summary', { session: viewerCookie })).status, 403)
   response = await manage(`gateway/upstreams/${noCredential.id}`, { method: 'PUT', input: {
     name: 'No credential updated', baseUrl: upstreamUrl, models: [], enabled: false,
   } })
