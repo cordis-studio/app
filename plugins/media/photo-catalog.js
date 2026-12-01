@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks'
 import { rasterMimeByName, rasterSignature } from '../../src/raster-preview.js'
 import { Cr2PreviewError, readCr2Preview } from './cr2-preview.js'
 import { readCr3Thumbnail } from './cr3-preview.js'
+import { readJpegThumbnail } from './jpeg-thumbnail.js'
 import { photoCacheIdentity } from '../external-storage/cache-context.js'
 
 const maxPhotoPage = 60
@@ -37,6 +38,7 @@ const sourceId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.
 const providerCursor = value => value === null || typeof value === 'string' && value.length <= 2048
 const isCr2 = name => typeof name === 'string' && /\.cr2$/i.test(name)
 const isCr3 = name => typeof name === 'string' && /\.cr3$/i.test(name)
+const isJpeg = name => typeof name === 'string' && /\.jpe?g$/i.test(name)
 
 // Provider methods are trusted backend-only interfaces. `resolve` must enforce
 // current visibility, selected-root policy and source revision, and its binding
@@ -52,6 +54,8 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
   const owners = new Map()
   let activeEmbedded = 0
   const embeddedOwners = new Map()
+  let activeJpegThumbnails = 0
+  const jpegThumbnailOwners = new Map()
 
   function signalFor(signal) {
     if (!(signal instanceof AbortSignal)) fault('invalid_input', 400)
@@ -281,6 +285,8 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
         const photoId = seal('image', principal, source, { path: photoPath })
         const params = raster || embedded ? new URLSearchParams({ source: source.id, id: photoId }) : null
         const previewUrl = params ? `/v1/plugins/media/${virtualOnly ? 'shared-photo-content' : 'photo-content'}?` + params : null
+        const thumbnailUrl = isJpeg(entry.name) ? `/v1/plugins/media/${virtualOnly ? 'shared-photo-thumbnail' : 'photo-thumbnail'}?` + params :
+          embedded ? previewUrl : null
         let identity = material && (raster || embedded) ? photoCacheIdentity(material, photoPath, entry.size, entry.updatedAt) : null
         let cacheRef = null
         if (identity) {
@@ -293,7 +299,7 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
         entries.push({ id: photoId, name: entry.name, kind: 'file', mediaType: 'image',
           size: Number.isSafeInteger(entry.size) && entry.size >= 0 ? entry.size : null,
           updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : null,
-          cacheId, cacheVersion, ...(cacheRef && { cacheRef }), previewUrl, thumbnailUrl: embedded ? previewUrl : null,
+          cacheId, cacheVersion, ...(cacheRef && { cacheRef }), previewUrl, thumbnailUrl,
           ...(!raster && { previewSupport: embedded ? 'embedded' : 'unsupported' }),
           ...(isCr3(entry.name) && { previewKind: 'thumbnail' }) })
       }
@@ -405,10 +411,20 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
       return { body: output, mime }
     } finally { if (!handedOff) { input.destroy(); output?.destroy() } }
   }
-  async function openEmbedded({ principal, source, path, task, reauthorize }) {
+  async function thumbnail({ principal, sourceId: id, imageId, signal, reauthorize, virtualOnly = false }) {
+    const task = signalFor(signal)
+    const source = await resolve(principal, id, task, reauthorize, virtualOnly)
+    const { path } = unseal('image', principal, source, imageId)
+    if (!validatePath(path) || !isJpeg(path.at(-1))) fault('unsupported_media_type', 415)
+    return openEmbedded({ principal, source, path, task, reauthorize, jpegThumbnail: true })
+  }
+  async function openEmbedded({ principal, source, path, task, reauthorize, jpegThumbnail = false }) {
     if(typeof provider.openRange!=='function')fault('unsupported_media_type',415)
-    if(activeEmbedded>=4 || (embeddedOwners.get(principal.id)??0)>=2)fault('unavailable',503)
-    activeEmbedded++;embeddedOwners.set(principal.id,(embeddedOwners.get(principal.id)??0)+1)
+    const owners = jpegThumbnail ? jpegThumbnailOwners : embeddedOwners
+    if ((jpegThumbnail ? activeJpegThumbnails >= 16 : activeEmbedded >= 4) ||
+        (owners.get(principal.id) ?? 0) >= (jpegThumbnail ? 8 : 2)) fault('unavailable', 503)
+    if (jpegThumbnail) activeJpegThumbnails++; else activeEmbedded++
+    owners.set(principal.id,(owners.get(principal.id)??0)+1)
     let reader,output,handedOff=false,checking=false,released=false
     const controller=new AbortController()
     const current=AbortSignal.any([task,controller.signal,AbortSignal.timeout(30_000)])
@@ -419,13 +435,15 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
     },2000)
     monitor.unref()
     function release(){
-      if(released)return;released=true;clearInterval(monitor);activeEmbedded--
-      const remaining=(embeddedOwners.get(principal.id)??1)-1
-      if(remaining)embeddedOwners.set(principal.id,remaining);else embeddedOwners.delete(principal.id)
+      if(released)return;released=true;clearInterval(monitor)
+      if (jpegThumbnail) activeJpegThumbnails--; else activeEmbedded--
+      const remaining=(owners.get(principal.id)??1)-1
+      if(remaining)owners.set(principal.id,remaining);else owners.delete(principal.id)
     }
     try {
       reader=await provider.openRange({principal,source,parts:path,signal:current})
-      const jpeg=await (isCr3(path.at(-1)) ? readCr3Thumbnail : readCr2Preview)(reader,{signal:current,recheck:check})
+      const extract = jpegThumbnail ? readJpegThumbnail : isCr3(path.at(-1)) ? readCr3Thumbnail : readCr2Preview
+      const jpeg=await extract(reader,{signal:current,recheck:check})
       await check();await reader.close();reader=undefined
       output=Readable.from((async function*(){
         for(let at=0;at<jpeg.length;at+=64*1024){
@@ -521,8 +539,9 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
     const idToken = seal('image', principal, source, { path })
     const query = new URLSearchParams({ source: source.id, id: idToken })
     return { state: 'available', id: idToken, previewUrl: '/v1/plugins/media/photo-content?' + query,
+      ...(isJpeg(path.at(-1)) && { thumbnailUrl: '/v1/plugins/media/photo-thumbnail?' + query }),
       cacheId: identity.cacheId, cacheVersion: identity.cacheVersion, cacheRef }
   }
   function close() { lifetime.abort(); key.fill(0) }
-  return Object.freeze({ sources, directories, page, firstPage, open, cacheContext, checkCacheRef, close })
+  return Object.freeze({ sources, directories, page, firstPage, open, thumbnail, cacheContext, checkCacheRef, close })
 }

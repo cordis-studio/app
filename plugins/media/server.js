@@ -145,7 +145,7 @@ export function createMediaPlugin({ origin, photoProvider } = {}) {
         permission, readOnly: true, exposeToAi: false,
         inputSchema: object({ source: cacheSourceSchema, cacheRef: { type: 'string', pattern: '^[A-Za-z0-9_-]+$', maxLength: 6000 } }, ['source', 'cacheRef']),
         outputSchema: object({ state: { type: 'string', enum: ['available', 'photo_changed', 'photo_unavailable', 'source_changed',
-          'cache_ref_expired', 'cache_ref_invalid', 'upstream_unavailable'] }, id: { type: 'string' }, previewUrl: { type: 'string' },
+          'cache_ref_expired', 'cache_ref_invalid', 'upstream_unavailable'] }, id: { type: 'string' }, previewUrl: { type: 'string' }, thumbnailUrl: { type: 'string' },
           cacheId: { type: 'string' }, cacheVersion: { type: 'string' }, cacheRef: { type: 'string' } }, ['state']),
       }, async ({ input, principal, signal, reauthorize }) => {
         if (principal?.kind !== 'user' || principal.credential?.kind !== 'session') actionError({ code: 'forbidden' })
@@ -179,6 +179,16 @@ export function createMediaPlugin({ origin, photoProvider } = {}) {
           'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
           'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'no-store' })
       }))
+      const thumbnailHandler = virtualOnly => guarded(async (_storage, principal, signal, request, _params, reauthorize) => {
+        const query = queryOf(request.url, ['source', 'id'])
+        if (!query?.source || !query.id) return reject('invalid_input')
+        if (!photos) return reject('not_found')
+        const image = await photos.thumbnail({ principal, signal, sourceId: query.source, imageId: query.id, reauthorize, virtualOnly })
+        return httpResponse(200, image.body, { 'Content-Type': image.mime, 'Content-Disposition': 'inline',
+          'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
+          'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'no-store' })
+      })
+      ctx.platformRoutes.register('photo-thumbnail', { permission }, thumbnailHandler(false))
       // Session-only shared-gallery entry points are separately authorized by
       // the Host and can resolve virtual roots only, never ordinary sources.
       const sharedPermission = 'media:virtual:session'
@@ -208,6 +218,7 @@ export function createMediaPlugin({ origin, photoProvider } = {}) {
           'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
           'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'no-store' })
       }))
+      ctx.platformRoutes.register('shared-photo-thumbnail', { permission: sharedPermission }, thumbnailHandler(true))
       for (const method of ['GET', 'HEAD']) {
         ctx.platformRoutes.register('content/:id', { permission, method }, guarded((storage, principal, signal, request, params) =>
           mediaContent(storage, principal, signal, request, params.id, method === 'HEAD')))

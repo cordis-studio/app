@@ -6,13 +6,15 @@ const thumbnailCacheLimit = 8 * 1024 ** 2
 const thumbnailCountLimit = 80
 const emptyPageBudget = 3
 
-function photoHref(value, source, id, sharedOnly = false) {
+function photoHref(value, source, id, sharedOnly = false, allowThumbnail = false) {
   if (typeof value !== 'string') return null
   try {
     const url = new URL(value, window.location.origin)
     const keys = [...url.searchParams.keys()]
+    const contentPath = sharedOnly ? '/v1/plugins/media/shared-photo-content' : '/v1/plugins/media/photo-content'
+    const thumbnailPath = sharedOnly ? '/v1/plugins/media/shared-photo-thumbnail' : '/v1/plugins/media/photo-thumbnail'
     if (url.origin !== window.location.origin || url.username || url.password || url.hash ||
-        url.pathname !== (sharedOnly ? '/v1/plugins/media/shared-photo-content' : '/v1/plugins/media/photo-content') || keys.length !== 2 ||
+        !(url.pathname === contentPath || allowThumbnail && url.pathname === thumbnailPath) || keys.length !== 2 ||
         url.searchParams.getAll('source').length !== 1 || url.searchParams.get('source') !== source ||
         url.searchParams.getAll('id').length !== 1 || url.searchParams.get('id') !== id) return null
     return url.pathname + url.search
@@ -34,7 +36,7 @@ function validatePage(value, source, sharedOnly = false) {
     const unsupported = entry.previewSupport === 'unsupported'
     return { ...entry, path: Array.isArray(entry.path) ? entry.path.filter(value => typeof value === 'string') : [],
       safePreview: unsupported ? null : photoHref(entry.previewUrl, source, entry.id, sharedOnly),
-      safeThumbnail: unsupported ? null : photoHref(entry.thumbnailUrl ?? entry.previewUrl, source, entry.id, sharedOnly) }
+      safeThumbnail: unsupported ? null : photoHref(entry.thumbnailUrl ?? entry.previewUrl, source, entry.id, sharedOnly, true) }
   })
   return { entries, nextCursor: value.nextCursor }
 }
@@ -167,6 +169,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
   const { Button, Dialog, DialogPanel, StatusMessage } = ui
   const { Image, Download } = icons
   const limiter = createLimiter(2)
+  const thumbnailLimiter = createLimiter(4)
 
   function PhotoThumbnail({ file, limiter, cache, cacheNamespace, sourceId, offlineStore, active, previewStatus, onPreviewStatus, onThumbnailStatus, onCacheState, iconView = false }) {
     const element = useRef(null)
@@ -181,10 +184,11 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
       Number.isSafeInteger(file.size) && file.size >= 0 && typeof file.updatedAt === 'string' &&
       Number.isFinite(Date.parse(file.updatedAt)) ? JSON.stringify([file.id, file.size, file.updatedAt]) : null
     const embedded = file.previewSupport === 'embedded'
-    const directRaster = !embedded && /\.(?:jpe?g|png|gif|webp|avif|bmp)$/i.test(file.name) &&
+    const dedicatedThumbnail = Boolean(file.safeThumbnail && file.safePreview && file.safeThumbnail !== file.safePreview)
+    const directRaster = !embedded && !dedicatedThumbnail && /\.(?:jpe?g|png|gif|webp|avif|bmp)$/i.test(file.name) &&
       (file.size == null || Number.isSafeInteger(file.size) && file.size > autoOriginalLimit)
     const url = file.safeThumbnail && (embedded ? previewStatus !== 'unsupported' :
-      directRaster ? previewStatus !== 'unsupported' : Number.isSafeInteger(file.size) && file.size >= 0 && file.size <= autoOriginalLimit)
+      dedicatedThumbnail || directRaster ? previewStatus !== 'unsupported' : Number.isSafeInteger(file.size) && file.size >= 0 && file.size <= autoOriginalLimit)
       ? file.safeThumbnail : null
     const hasLocalCache = file.previewSupport !== 'unsupported' && previewStatus !== 'unsupported' && Boolean(offlineStore) && stable
     useEffect(() => {
@@ -223,14 +227,20 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
         release = done
         if (controller.signal.aborted) return done()
         try {
-          if (directRaster) {
+          function loadDirect(target) {
             networkDone = true
-            setLoading({ url, direct: true, release: done, controller,
+            setLoading({ url: target, direct: true, release: done, controller,
               attach(node) { if (node) directNode = node }, markFresh() { fresh = true }, temporary(value) { temporary = value },
               clearRaw() { if (directNode) { directNode.removeAttribute('src'); directNode = null } } })
-            return
           }
-          const blob = await readSmallRaster(url, controller.signal, { jpegOnly: embedded })
+          if (directRaster) { loadDirect(url); return }
+          let blob
+          try { blob = await readSmallRaster(url, controller.signal, { jpegOnly: embedded || dedicatedThumbnail }) }
+          catch (error) {
+            if (!dedicatedThumbnail || error?.status !== 415 || !file.safePreview) throw error
+            if (file.size == null || file.size > autoOriginalLimit) { loadDirect(file.safePreview); return }
+            blob = await readSmallRaster(file.safePreview, controller.signal)
+          }
           networkDone = true
           if (controller.signal.aborted) return done()
           rawUrl = URL.createObjectURL(blob)
@@ -252,7 +262,8 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
         if (rawUrl) URL.revokeObjectURL(rawUrl)
         if (temporary) URL.revokeObjectURL(temporary)
       }
-    }, [visible, active, url, limiter, cache, cacheKey, hasLocalCache, offlineStore, sourceId, embedded, directRaster, file.id, onPreviewStatus, onThumbnailStatus, onCacheState])
+    }, [visible, active, url, limiter, cache, cacheKey, hasLocalCache, offlineStore, sourceId, embedded, directRaster, dedicatedThumbnail,
+      file.id, file.size, file.safePreview, onPreviewStatus, onThumbnailStatus, onCacheState])
     function loaded(event) {
       const pending = loading, original = event.currentTarget
       if (!pending) return
@@ -309,14 +320,16 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
 
   function GalleryThumbnail({ file, cache, source, offlineStore, selected, previewStatus, onPreviewStatus, onThumbnailStatus }) {
     const [cacheState, setCacheState] = useState('pending')
-    return <PhotoThumbnail {...{ file, cache, offlineStore, previewStatus, onPreviewStatus, onThumbnailStatus }} limiter={limiter}
+    const activeLimiter = file.safeThumbnail && file.safePreview && file.safeThumbnail !== file.safePreview ? thumbnailLimiter : limiter
+    return <PhotoThumbnail {...{ file, cache, offlineStore, previewStatus, onPreviewStatus, onThumbnailStatus }} limiter={activeLimiter}
       cacheNamespace={source.cacheNamespace} sourceId={source.id} active={!selected} onCacheState={setCacheState} iconView />
   }
 
   function PhotoCard({ file, cache, source, offlineStore, selected, previewStatus, onPreviewStatus, onThumbnailStatus, onSelect, t }) {
     const [cacheState, setCacheState] = useState('pending')
+    const activeLimiter = file.safeThumbnail && file.safePreview && file.safeThumbnail !== file.safePreview ? thumbnailLimiter : limiter
     return <li><button type="button" className="media-card" onClick={() => onSelect(file)}>
-      <PhotoThumbnail file={file} limiter={limiter} cache={cache} cacheNamespace={source.cacheNamespace}
+      <PhotoThumbnail file={file} limiter={activeLimiter} cache={cache} cacheNamespace={source.cacheNamespace}
         sourceId={source.id} offlineStore={offlineStore} active={!selected} previewStatus={previewStatus}
         onPreviewStatus={onPreviewStatus} onThumbnailStatus={onThumbnailStatus} onCacheState={setCacheState} />
       <span className="media-card-name" title={file.name}>{file.name}</span>

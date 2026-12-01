@@ -8,6 +8,7 @@ import { administratorPermissions } from '../src/configuration.js'
 import { startApplication } from '../src/application.js'
 import { createPhotoCatalog } from '../plugins/media/photo-catalog.js'
 import { fixture } from './fixtures/virtual-photo-sftp-fixture.mjs'
+import { photo as jpegWithThumbnail } from './fixtures/jpeg-thumbnail-fixture.mjs'
 
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 1, 2, 3, 4])
 
@@ -148,8 +149,23 @@ test('virtual gallery delegates only one pinned root to authorized group members
   assert.deepEqual(legacyShared.sources.map(item => item.id), [ordinary.id])
   const legacyLayer = await get(viewerAgain, '/v1/plugins/media/shared-photos?' + new URLSearchParams({ source: ordinary.id }))
   assert.equal(legacyLayer.status, 200); assert.deepEqual((await legacyLayer.json()).entries.map(item => item.name), ['synthetic-0000.png'])
+  const jpeg = jpegWithThumbnail()
+  sftp.addTestPhoto('fixture-thumbnail.jpg', jpeg)
+  const jpegPage = await (await get(viewerAgain, '/v1/plugins/media/shared-photos?' + new URLSearchParams({ source: ordinary.id }))).json()
+  const photo = jpegPage.entries.find(item => item.name === 'fixture-thumbnail.jpg')
+  assert.match(photo.thumbnailUrl, /^\/v1\/plugins\/media\/shared-photo-thumbnail\?/)
+  const thumb = await get(viewerAgain, photo.thumbnailUrl)
+  assert.equal(thumb.status, 200); assert.equal(thumb.headers.get('content-type'), 'image/jpeg')
+  assert.ok((await thumb.arrayBuffer()).byteLength < jpeg.length)
+  const originalJpeg = await get(viewerAgain, photo.previewUrl)
+  assert.equal(originalJpeg.status, 200); assert.deepEqual(Buffer.from(await originalJpeg.arrayBuffer()), jpeg)
+  assert.notEqual((await get(strangerCookie, photo.thumbnailUrl)).status, 200)
+  policy = false
+  assert.notEqual((await get(viewerAgain, photo.thumbnailUrl)).status, 200)
+  policy = true
   sftp.redirectPhotoRoot()
   assert.notEqual((await get(viewerAgain, '/v1/plugins/media/shared-photos?' + new URLSearchParams({ source: ordinary.id }))).status, 200)
+  assert.notEqual((await get(viewerAgain, photo.thumbnailUrl)).status, 200)
   // Even a caller with storage permissions cannot use the restricted entry
   // points to resolve a future ordinary source.
   const ordinaryProvider = {

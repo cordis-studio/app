@@ -55,7 +55,7 @@ export function createPhotoCacheActionBridge(invokeAction, session) {
       }
       if (value?.state !== 'available') return { code: value?.state ?? 'upstream_unavailable' }
       return { code: 'valid', entry: { ...entry, id: value.id, kind: 'file', mediaType: 'image',
-        previewUrl: value.previewUrl, thumbnailUrl: null, cacheId: value.cacheId, cacheVersion: value.cacheVersion,
+        previewUrl: value.previewUrl, thumbnailUrl: value.thumbnailUrl ?? null, cacheId: value.cacheId, cacheVersion: value.cacheVersion,
         ...(typeof value.cacheRef === 'string' && { cacheRef: value.cacheRef }) } }
     },
   }

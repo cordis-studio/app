@@ -17,10 +17,10 @@ const options = new Set(['databasePath', 'origin', 'respond', 'sessionTtlMs', 'o
 const virtualGalleryPermission = 'media:virtual:session'
 const virtualGalleryRoutes = new Set([
   '/v1/plugins/media/shared-photo-sources', '/v1/plugins/media/shared-photo-directories',
-  '/v1/plugins/media/shared-photos', '/v1/plugins/media/shared-photo-content',
+  '/v1/plugins/media/shared-photos', '/v1/plugins/media/shared-photo-content', '/v1/plugins/media/shared-photo-thumbnail',
 ])
 
-// This is only an authentication gate for the four restricted media routes.
+// This is only an authentication gate for the restricted media routes.
 // Those handlers must still authorize the exact virtual root and current group.
 function mayEnterVirtualGallery(request, principal, pluginId) {
   if (pluginId !== 'media' || principal?.kind !== 'user' || principal.credential?.kind !== 'session' || request?.method !== 'GET') return false
