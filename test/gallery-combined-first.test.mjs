@@ -3,6 +3,7 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 import { createPhotoCatalog } from '../plugins/media/photo-catalog.js'
 import { createGalleryInitialRequest } from '../plugins/media/gallery-initial-request.js'
+import { buildPhotoFolderIndex } from '../plugins/media/photo-folder-index.js'
 
 const principal = { id: 'synthetic-user', kind: 'user', credential: { kind: 'session' }, permissions: [], groupIds: ['synthetic-group'] }
 const sourceId = 'photo-fixture'
@@ -155,4 +156,41 @@ test('aborting both frontend consumers cancels the underlying request', async ()
   await Promise.resolve(); a.abort(); b.abort()
   await Promise.all([assert.rejects(folders), assert.rejects(photos)])
   assert.equal(calls, 1); assert.equal(underlying.aborted, true)
+})
+
+const cachedEntry = n => ({ cacheId: `id-${n}`, cacheVersion: `v-${n}`, cacheRef: `ref-${n}`,
+  name: `photo-${n}.jpg`, size: n, updatedAt: '2026-01-01T00:00:00Z' })
+const cachedPage = (start, end, nextCursor, directoryVersion = 'v1') => ({
+  entries: Array.from({ length: end - start }, (_, i) => cachedEntry(start + i)), nextCursor, directoryVersion,
+})
+
+test('a visited folder can cache all pages without fetching images', async () => {
+  const requests = []
+  const total = 2651
+  const result = await buildPhotoFolderIndex({ firstPage: cachedPage(0, 120, '120'),
+    readPage: async cursor => {
+      requests.push(cursor)
+      const start = Number(cursor), end = Math.min(start + 120, total)
+      return cachedPage(start, end, end < total ? String(end) : null)
+    }, waitForTurn: async () => true,
+    signal: new AbortController().signal, budgetBytes: 1_000_000, scannedAt: 10 })
+  assert.equal(result.entries.length, total); assert.equal(result.complete, true)
+  assert.equal(result.directoryVersion, 'v1'); assert.equal(requests.length, Math.ceil(total / 120) - 1)
+})
+
+test('a folder that changes during a scan never replaces its last consistent snapshot', async () => {
+  const result = await buildPhotoFolderIndex({ firstPage: cachedPage(0, 1, 'next', 'v1'),
+    readPage: async () => cachedPage(1, 2, null, 'v2'), waitForTurn: async () => true,
+    signal: new AbortController().signal, budgetBytes: 1_000_000 })
+  assert.equal(result, null)
+})
+
+test('the byte budget and foreground policy stop work without claiming the folder is complete', async () => {
+  const limited = await buildPhotoFolderIndex({ firstPage: cachedPage(0, 10, 'next'), readPage: async () => { throw new Error('must not fetch') },
+    waitForTurn: async () => true, signal: new AbortController().signal, budgetBytes: 250 })
+  assert(limited.entries.length > 0 && limited.entries.length < 10)
+  assert.equal(limited.capacityLimited, true); assert.equal(limited.complete, false)
+  const stopped = await buildPhotoFolderIndex({ firstPage: cachedPage(0, 1, 'next'), readPage: async () => { throw new Error('must not fetch') },
+    waitForTurn: async () => false, signal: new AbortController().signal, budgetBytes: 1_000_000 })
+  assert.equal(stopped, null)
 })

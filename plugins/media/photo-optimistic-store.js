@@ -1,5 +1,6 @@
 import { clearThumbnailCache, denyThumbnailCacheEntry, filterDeniedThumbnailCacheEntries, invalidateThumbnailNamespace,
-  readDirectoryCache, readThumbnailCache, writeDirectoryCache, writeThumbnailCache } from '../external-storage/thumbnail-cache.js'
+  readDirectoryCache, readPhotoDirectoryCache, readThumbnailCache, writeDirectoryCache, writePhotoDirectoryCache,
+  writeThumbnailCache } from '../external-storage/thumbnail-cache.js'
 
 // The old first-page cache contained recursive descendants. The directory
 // view is now level-scoped, so its first page needs an independent key; image
@@ -7,7 +8,6 @@ import { clearThumbnailCache, denyThumbnailCacheEntry, filterDeniedThumbnailCach
 const firstPageKey = 'gallery:first-page:level:v1'
 const channelName = 'cordiss.photo-cache-session.v1'
 const maxThumbBytes = 128 * 1024
-const maxCachedEntries = 256
 
 function pageKey(directoryKey) {
   if (directoryKey == null) return firstPageKey
@@ -18,7 +18,7 @@ function pageKey(directoryKey) {
 function safePage(page) {
   if (!page || typeof page.sourceId !== 'string' || !page.sourceId || page.sourceId.length > 256 ||
       typeof page.sourceLabel !== 'string' || page.sourceLabel.length > 512 ||
-      !Array.isArray(page.entries) || page.entries.length > maxCachedEntries) throw new TypeError('invalid_page')
+      !Array.isArray(page.entries)) throw new TypeError('invalid_page')
   return { sourceId: page.sourceId, sourceLabel: page.sourceLabel,
     ...(typeof page.cacheNamespace === 'string' && page.cacheNamespace.length <= 256 && { cacheNamespace: page.cacheNamespace }),
     entries: page.entries.filter(entry => !entry?.name?.startsWith('._')).map(entry => {
@@ -84,15 +84,34 @@ export async function createOptimisticPhotoCache({ principalId, sourceId, source
   async function readFirstPage(directoryKey = null) {
     const name = pageKey(directoryKey), pending = pageWrites.get(name)
     if (pending) await pending.catch(() => {})
-    const ctx = snapshot(), listing = await readDirectoryCache(ctx, name)
+    const ctx = snapshot(), folder = await readPhotoDirectoryCache(ctx, name)
+    const listing = folder ?? await readDirectoryCache(ctx, name)
     check()
     if (!listing) return null
-    const entries = (listing.entries ?? []).map(entry => ({ ...entry, previewSupport: entry.capabilities?.previewSupport,
-      previewKind: entry.capabilities?.previewKind }))
+    const entries = folder ? listing.entries : (listing.entries ?? []).map(entry => ({ ...entry,
+      previewSupport: entry.capabilities?.previewSupport, previewKind: entry.capabilities?.previewKind }))
     const safe = safePage({ sourceId, sourceLabel, cacheNamespace: namespace, entries })
     safe.entries = await filterDeniedThumbnailCacheEntries(ctx, safe.entries)
+    safe.complete = folder?.complete === true
+    safe.capacityLimited = folder?.capacityLimited === true
+    safe.scannedAt = Number.isSafeInteger(folder?.scannedAt) ? folder.scannedAt : 0
+    safe.directoryVersion = typeof folder?.directoryVersion === 'string' && folder.directoryVersion.length <= 128 ? folder.directoryVersion : null
     check()
     return safe
+  }
+  async function writeFolderSnapshot(page, directoryKey = null) {
+    const value = safePage(page), name = pageKey(directoryKey)
+    if (value.sourceId !== sourceId || !Number.isSafeInteger(page.scannedAt) || page.scannedAt < 0) throw new TypeError('invalid_source')
+    const listing = { entries: value.entries, complete: page.complete === true, capacityLimited: page.capacityLimited === true, scannedAt: page.scannedAt,
+      ...(typeof page.directoryVersion === 'string' && page.directoryVersion.length <= 128 && { directoryVersion: page.directoryVersion }) }
+    const previous = pageWrites.get(name) ?? Promise.resolve()
+    const pending = previous.catch(() => {}).then(async () => {
+      const ctx = snapshot()
+      await writePhotoDirectoryCache(ctx, name, listing, controller.signal)
+      check()
+    })
+    pageWrites.set(name, pending)
+    try { await pending } finally { if (pageWrites.get(name) === pending) pageWrites.delete(name) }
   }
   async function writeFirstPage(page, directoryKey = null) {
     const value = safePage(page), name = pageKey(directoryKey)
@@ -132,11 +151,9 @@ export async function createOptimisticPhotoCache({ principalId, sourceId, source
     const ctx = snapshot()
     await denyThumbnailCacheEntry(ctx, detail.cacheId, detail.cacheVersion)
     check()
-    const page = await readFirstPage()
-    if (page) await writeFirstPage(page)
   }
   return {
-    namespace, readFirstPage, writeFirstPage, writeThumbnail, readThumbnail, invalidate, invalidateSource, close,
+    namespace, readFirstPage, writeFirstPage, writeFolderSnapshot, writeThumbnail, readThumbnail, invalidate, invalidateSource, close,
     async applyRefreshOutcome(outcome, detail) {
       if (outcome === 'session_invalid') { await invalidate(); return 'invalid' }
       if (['source_access_revoked', 'source_removed', 'source_changed'].includes(outcome)) { await invalidateSource(); return 'invalid' }

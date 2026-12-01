@@ -274,7 +274,7 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
         frames = validateFrames(decoded.frames)
       }
       const entries = [], pages = new Map()
-      let examined = 0, providerReads = 0
+      let examined = 0, providerReads = 0, directoryVersion, versionStable = true
       while (frames.length && entries.length < limit && examined < maxExamined) {
         task.throwIfAborted()
         const frame = frames.at(-1), parts = [...base, ...frames.slice(1).map(value => value.name)]
@@ -287,6 +287,12 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
           providerReads++
           result = await list({ principal, source, parts, cursor: frame.cursor, limit: maxProviderPage, signal: task })
           await recheck(principal, source, task, reauthorize)
+          if (shallow) {
+            const candidate = result?.directoryVersion
+            if (typeof candidate !== 'string' || !candidate || candidate.length > 128 ||
+                directoryVersion !== undefined && directoryVersion !== candidate) versionStable = false
+            else directoryVersion = candidate
+          }
           if (pages.size >= 16) pages.delete(pages.keys().next().value)
           pages.set(cacheKey, result)
         }
@@ -318,7 +324,7 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
         const previewUrl = params ? `/v1/plugins/media/${virtualOnly ? 'shared-photo-content' : 'photo-content'}?` + params : null
         const thumbnailUrl = isJpeg(entry.name) ? `/v1/plugins/media/${virtualOnly ? 'shared-photo-thumbnail' : 'photo-thumbnail'}?` + params :
           embedded ? previewUrl : null
-        let identity = material && (raster || embedded) ? photoCacheIdentity(material, photoPath, entry.size, entry.updatedAt) : null
+        let identity = material ? photoCacheIdentity(material, photoPath, entry.size, entry.updatedAt) : null
         let cacheRef = null
         if (identity) {
           try { cacheRef = sealCacheRef(material, principal, source, { path: photoPath, size: entry.size, updatedAt: entry.updatedAt }) }
@@ -342,7 +348,8 @@ export function createPhotoCatalog({ provider, now = Date.now } = {}) {
           entry.cacheVersion = createHmac('sha256', key).update('fallback-version\0').update(entry.id).digest('base64url')
         }
       }
-      return { entries, nextCursor: frames.length ? seal('cursor', principal, source, { frames, ...(base.length && { base }) }) : null }
+      return { entries, nextCursor: frames.length ? seal('cursor', principal, source, { frames, ...(base.length && { base }) }) : null,
+        ...(shallow && versionStable && directoryVersion && { directoryVersion }) }
     } finally { release() }
   }
   // The two projections are built inside one authenticated HTTP request. No

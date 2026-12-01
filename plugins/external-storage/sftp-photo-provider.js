@@ -158,7 +158,8 @@ export function createSftpPhotoProvider({ store, settings, locations, visible, v
       const scope = { rootParts: value.root.parts, canonicalRoot: value.root.canonicalRoot }
       const result = await listSftpDirectory(value.source, sftpSegments([...value.root.parts, ...parts]), lease.signal, Number(cursor ?? 0), scope)
       await current(principal, source, lease.signal)
-      return { entries: result.entries, nextCursor: result.nextCursor === undefined ? null : String(result.nextCursor) }
+      return { entries: result.entries, nextCursor: result.nextCursor === undefined ? null : String(result.nextCursor),
+        ...(typeof result.directoryVersion === 'string' && { directoryVersion: result.directoryVersion }) }
     } finally { lease.release() }
   }
   async function open({ principal, source, parts, signal }) {

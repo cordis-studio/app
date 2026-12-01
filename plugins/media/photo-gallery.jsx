@@ -1,3 +1,5 @@
+import { buildPhotoFolderIndex } from './photo-folder-index.js'
+
 const pageSize = 120
 const autoOriginalLimit = 8 * 1024 ** 2
 const thumbnailDimension = 160
@@ -6,6 +8,48 @@ const thumbnailCacheLimit = 8 * 1024 ** 2
 const thumbnailCountLimit = 80
 const emptyPageBudget = 3
 const maxCachedPhotos = 256
+const snapshotInitialPhotos = 120
+const snapshotBudgetBytes = 12 * 1024 * 1024
+const snapshotFreshMs = 15 * 60 * 1000
+
+function waitForRetry(signal, ms) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason)
+    const finish = () => { signal.removeEventListener('abort', abort); resolve() }
+    const timer = setTimeout(finish, ms)
+    function abort() { clearTimeout(timer); reject(signal.reason ?? new DOMException('Aborted', 'AbortError')) }
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+  })
+}
+
+async function retryTransient(read, signal) {
+  for (let attempt = 0;; attempt++) {
+    try { return await read() } catch (error) {
+      const status = error?.status
+      if (signal.aborted || attempt >= 2 || !(status === undefined || status === 408 || status === 429 || status >= 500)) throw error
+      await waitForRetry(signal, attempt ? 900 : 300)
+    }
+  }
+}
+
+function waitForVisibleOnline(signal) {
+  return new Promise((resolve, reject) => {
+    function cleanup() {
+      document.removeEventListener('visibilitychange', ready)
+      window.removeEventListener('online', ready)
+      signal.removeEventListener('abort', abort)
+    }
+    function ready() {
+      if (document.hidden || navigator.onLine === false) return
+      cleanup(); resolve()
+    }
+    function abort() { cleanup(); reject(signal.reason ?? new DOMException('Aborted', 'AbortError')) }
+    document.addEventListener('visibilitychange', ready); window.addEventListener('online', ready)
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort(); else ready()
+  })
+}
 
 function photoHref(value, source, id, sharedOnly = false, allowThumbnail = false) {
   if (typeof value !== 'string') return null
@@ -39,7 +83,8 @@ function validatePage(value, source, sharedOnly = false) {
       safePreview: unsupported ? null : photoHref(entry.previewUrl, source, entry.id, sharedOnly),
       safeThumbnail: unsupported ? null : photoHref(entry.thumbnailUrl ?? entry.previewUrl, source, entry.id, sharedOnly, true) }
   })
-  return { entries, nextCursor: value.nextCursor }
+  return { entries, nextCursor: value.nextCursor,
+    directoryVersion: typeof value.directoryVersion === 'string' && value.directoryVersion.length <= 128 ? value.directoryVersion : null }
 }
 
 function cachedPageView(page) {
@@ -388,10 +433,15 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
     </Dialog>
   }
 
-  return function PhotoGallery({ source, directory, sharedOnly = false, requestPlugin, t, locale, onLoadingChange, optimisticPage, offlineStore, cacheDirectoryKey,
+  return function PhotoGallery({ source, directory, sharedOnly = false, requestPlugin, t, locale, onLoadingChange, optimisticPage: providedSnapshot, offlineStore, cacheDirectoryKey,
     invalidatedEntries, checkCached, onStaleChange, onExplicitInvalid, onInvalidCursor, FilePage, renderToolbar, compact, directories = [],
     directoryLoading = false, directoryNextCursor = null, directoryError = false, loadMoreDirectories, initialListing,
     galleryTrail = [], onTrailChange, listDirectories, onDirectoryOpen, toolbarActions = [], toolbarStatus }) {
+    const [localSnapshot, setLocalSnapshot] = useState(null)
+    const [visibleCached, setVisibleCached] = useState(snapshotInitialPhotos)
+    const optimisticSnapshot = localSnapshot ?? providedSnapshot
+    const optimisticPage = useMemo(() => optimisticSnapshot ? { ...optimisticSnapshot,
+      entries: optimisticSnapshot.entries.slice(0, visibleCached) } : null, [optimisticSnapshot, visibleCached])
     const [cursors, setCursors] = useState([null])
     const [index, setIndex] = useState(0)
     const initialPage = useMemo(() => cachedPageView(optimisticPage), [])
@@ -421,6 +471,10 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
     const cache = useRef(new Map())
     const storeRef = useRef(offlineStore)
     storeRef.current = offlineStore
+    const invalidRef = useRef(onExplicitInvalid); invalidRef.current = onExplicitInvalid
+    const foregroundBusy = useRef(false)
+    const scanFirst = useRef(null), scanLive = useRef(null), completedScan = useRef(null)
+    const [scanGeneration, setScanGeneration] = useState(0)
     const fresh = useRef(false)
     const validated = useRef(new Set())
     const latestFresh = useRef(null)
@@ -475,8 +529,20 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
     }, [invalidatedEntries])
     useEffect(() => {
       if (optimisticPage) savedFirst.current = true
-      if (!optimisticPage || fresh.current || cursor !== null) return
+      if (!optimisticPage) return
       const page = cachedPageView(optimisticPage)
+      if (fresh.current || cursor !== null) {
+        if (fresh.current && latestFresh.current?.nextCursor === null && !latestFresh.current?.entries?.length) return
+        const existing = new Set(accumulatedRef.current.map(entry => entry.cacheId))
+        const live = scanLive.current && Date.now() - scanLive.current.at < 12 * 60 * 1000 ? scanLive.current.entries : null
+        const additional = page.entries.filter(entry => !existing.has(entry.cacheId) && !denied.current.has(itemKey(entry))).map(entry => {
+          const match = live?.get(itemKey(entry))
+          if (match) { validated.current.add(itemKey(match)); return match }
+          return entry
+        })
+        appendEntries(additional)
+        return
+      }
       cache.current.set(null, page)
       appendEntries(page.entries)
       setState({ phase: 'ready', value: page })
@@ -573,26 +639,30 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
       else setState({ phase: 'loading' })
       setPageError(null)
       setUpdating(true)
+      foregroundBusy.current = true
       const readPage = async () => {
         const parameters = { source: source.id, limit: pageSize, ...(directory && { directory }), ...(cursor !== null && { cursor }) }
-        try { return await requestPlugin('media', sharedOnly ? 'shared-photos' : 'photos', { parameters, signal: controller.signal }) }
-        catch (error) {
-          if (controller.signal.aborted || error?.status !== 400) throw error
-          return requestPlugin('media', sharedOnly ? 'shared-photos' : 'photos', { parameters: { ...parameters, limit: 60 }, signal: controller.signal })
-        }
+        return retryTransient(async () => {
+          try { return await requestPlugin('media', sharedOnly ? 'shared-photos' : 'photos', { parameters, signal: controller.signal }) }
+          catch (error) {
+            if (controller.signal.aborted || error?.status !== 400) throw error
+            return requestPlugin('media', sharedOnly ? 'shared-photos' : 'photos', { parameters: { ...parameters, limit: 60 }, signal: controller.signal })
+          }
+        }, controller.signal)
       }
       const initial = cursor === null ? initialListing?.('photos', controller.signal) : null
       const request = initial ? initial.then(value => value ?? readPage()).catch(error => {
-        if (!controller.signal.aborted && [400, 404, 405].includes(error?.status)) return readPage()
+        if (!controller.signal.aborted && (error?.status === undefined || [400, 404, 405, 408, 429].includes(error?.status) || error?.status >= 500)) return readPage()
         throw error
       }) : readPage()
       request.then(value => {
         if (controller.signal.aborted) return
+        foregroundBusy.current = false
         const page = validatePage(value, source.id, sharedOnly)
         page.entries = page.entries.filter(entry => !denied.current.has(itemKey(entry)))
         for (const entry of page.entries) validated.current.add(itemKey(entry))
         fresh.current = true; latestFresh.current = page
-        if (cursor === null) { firstFresh.current = null; cache.current.delete(livePage) }
+        if (cursor === null) { firstFresh.current = null; cache.current.delete(livePage); scanFirst.current = page; setScanGeneration(value => value + 1) }
         setListingFailed(false)
         const old = cache.current.get(cursor)
         // The cached first visible page may follow one or more empty provider
@@ -645,11 +715,11 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
         }
         cache.current.delete(cursor); cache.current.set(cursor, display)
         while (cache.current.size > 2) cache.current.delete(cache.current.keys().next().value)
-        setUpdating(false); show(display)
+        foregroundBusy.current = false; setUpdating(false); show(display)
       }).catch(error => {
         if (controller.signal.aborted) return
         if (pendingNext.current === cursor) pendingNext.current = null
-        setUpdating(false)
+        foregroundBusy.current = false; setUpdating(false)
         const old = cache.current.get(cursor)
         const recovery = ['invalid_cursor', 'scan_expired', 'scan_capacity'].includes(error?.code) ? 'restart' : 'retry'
         const code = error?.code === 'session_invalid' || error?.status === 401 ? 'session_invalid' :
@@ -667,8 +737,73 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
           setPageError(recovery); setState({ phase: 'page-error' })
         } else { thumbnails.clear(); setState({ phase: 'unavailable' }) }
       })
-      return () => { controller.abort(); clearTimeout(retry); setUpdating(false) }
+      return () => { controller.abort(); clearTimeout(retry); foregroundBusy.current = false; setUpdating(false) }
     }, [source.id, directory, sharedOnly, cursor, index, requestPlugin, generation, thumbnails, initialListing])
+    useEffect(() => {
+      const firstPage = scanFirst.current, store = offlineStore
+      if (!firstPage || !store || typeof store.writeFolderSnapshot !== 'function' || completedScan.current === scanGeneration) return
+      const existing = optimisticSnapshot
+      if (existing?.scannedAt > 0 && firstPage.directoryVersion &&
+          existing.directoryVersion === firstPage.directoryVersion && Date.now() - existing.scannedAt < snapshotFreshMs &&
+          Date.now() >= existing.scannedAt) return
+      const controller = new AbortController(), started = Date.now()
+      const connection = navigator.connection
+      const saveData = () => connection?.saveData === true || ['slow-2g', '2g'].includes(connection?.effectiveType)
+      async function waitForTurn(signal) {
+        while (!signal.aborted) {
+          if (saveData()) return false
+          await waitForVisibleOnline(signal)
+          if (foregroundBusy.current) { await waitForRetry(signal, 300); continue }
+          await waitForRetry(signal, 250)
+          if (!document.hidden && navigator.onLine !== false && !foregroundBusy.current && !saveData()) return true
+        }
+        return false
+      }
+      async function readPage(token, signal) {
+        const parameters = { source: source.id, limit: pageSize, ...(directory && { directory }), cursor: token }
+        const result = await retryTransient(async () => {
+          try { return await requestPlugin('media', sharedOnly ? 'shared-photos' : 'photos', { parameters, signal }) }
+          catch (error) {
+            if (signal.aborted || error?.status !== 400) throw error
+            return requestPlugin('media', sharedOnly ? 'shared-photos' : 'photos', { parameters: { ...parameters, limit: 60 }, signal })
+          }
+        }, signal)
+        return validatePage(result, source.id, sharedOnly)
+      }
+      void (async () => {
+        // Wait briefly so passing through a folder does not start a full scan.
+        await waitForRetry(controller.signal, 1000)
+        if (!await waitForTurn(controller.signal)) return
+        const result = await buildPhotoFolderIndex({ firstPage, readPage, waitForTurn, signal: controller.signal,
+          budgetBytes: snapshotBudgetBytes, scannedAt: started })
+        if (!result || controller.signal.aborted) return
+        result.entries = result.entries.filter(entry => !denied.current.has(itemKey(entry)))
+        const snapshot = { sourceId: source.id, sourceLabel: source.label, cacheNamespace: source.cacheNamespace, ...result }
+        await store.writeFolderSnapshot(snapshot, cacheDirectoryKey)
+        if (controller.signal.aborted) return
+        completedScan.current = scanGeneration
+        const live = new Map(result.entries.map(entry => [itemKey(entry), entry]))
+        const byId = new Map(result.entries.map(entry => [entry.cacheId, entry]))
+        scanLive.current = { at: started, entries: live }
+        setAccumulated(previous => {
+          const next = previous.flatMap(entry => {
+            if (!entry.cacheId) return [entry]
+            const freshEntry = byId.get(entry.cacheId)
+            if (freshEntry) { validated.current.add(itemKey(freshEntry)); return [freshEntry] }
+            return result.complete ? [] : [entry]
+          })
+          accumulatedRef.current = next
+          return next
+        })
+        setLocalSnapshot(snapshot)
+      })().catch(error => {
+        if (controller.signal.aborted) return
+        if (error?.status === 401) invalidRef.current?.('session_invalid')
+        else if (error?.status === 403) invalidRef.current?.('source_access_revoked')
+      })
+      return () => controller.abort()
+    }, [scanGeneration, offlineStore, cacheDirectoryKey, source.id, source.label, source.cacheNamespace, directory,
+      sharedOnly, requestPlugin, optimisticSnapshot])
     function next() {
       const token = state.value?.nextCursor
       if (typeof token !== 'string' && token !== livePage) return
@@ -710,6 +845,10 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
       const node = sentinel.current, root = node?.closest('.app-main')
       const bottom = root ? root.getBoundingClientRect().bottom : window.innerHeight
       if (!nearEnd || selected || !node || node.getBoundingClientRect().top > bottom + 240) return
+      if (optimisticSnapshot && visibleCached < optimisticSnapshot.entries.length) {
+        setVisibleCached(count => Math.min(count + snapshotInitialPhotos, optimisticSnapshot.entries.length))
+        return
+      }
       if (state.phase === 'ready' && !updating && !pageError && state.value?.nextCursor !== null) next()
       if (typeof directoryNextCursor === 'string' && !directoryLoading && !directoryError && typeof loadMoreDirectories === 'function') {
         if (requestedDirectory.current !== directoryNextCursor) {
@@ -718,7 +857,7 @@ export function createPhotoGallery({ React, ui, icons = {}, MediaPreview }) {
         }
       } else if (!directoryLoading) requestedDirectory.current = null
     }, [nearEnd, selected, state.phase, state.value?.nextCursor, updating, pageError,
-      directoryNextCursor, directoryLoading, directoryError, loadMoreDirectories])
+      directoryNextCursor, directoryLoading, directoryError, loadMoreDirectories, optimisticSnapshot, visibleCached])
     useEffect(() => {
       if (!optimisticPage?.entries?.length || !fresh.current || selected || state.phase !== 'ready' || updating || pageError) return
       if (optimisticPage.entries.some(entry => !validated.current.has(itemKey(entry)) && !denied.current.has(itemKey(entry)))) next()

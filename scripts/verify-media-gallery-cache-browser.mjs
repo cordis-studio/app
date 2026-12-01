@@ -1,6 +1,6 @@
 // Targeted gallery cache check: build first, then run this file with node --test.
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -12,14 +12,14 @@ import { startApplication } from '../src/application.js'
 import { fixture } from '../test/fixtures/virtual-photo-sftp-fixture.mjs'
 import { jpeg, photo } from '../test/fixtures/jpeg-thumbnail-fixture.mjs'
 
-test('a nested gallery shows its own cached photos before refreshing and removes deleted photos', { timeout: 90_000 }, async t => {
+test('a large nested gallery builds a bounded whole-folder cache and recovers from changes', { timeout: 120_000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'cordiss-gallery-folder-cache-'))
   const credentials = { username: 'gallery-cache-fixture', password: 'synthetic-gallery-cache-password' }
   const identity = openIdentityStore({ databasePath: join(dir, 'identity/identity.sqlite') })
   try { await identity.bootstrapAdministrator({ ...credentials, permissions: administratorPermissions }) } finally { identity.close() }
   const sftp = await fixture(), exif = photo(), original = Buffer.concat([exif.subarray(0, -2), jpeg.subarray(2)])
   sftp.addTestPhoto('fixture-root.jpg', original)
-  for (let i = 0; i < 123; i++) sftp.addNestedTestPhoto('fixture-nested-extra-' + String(i).padStart(3, '0') + '.jpg', original)
+  for (let i = 0; i < 382; i++) sftp.addNestedTestPhoto('fixture-nested-extra-' + String(i).padStart(3, '0') + '.jpg', original)
   sftp.addNestedTestPhoto('fixture-nested-keep.jpg', original)
   sftp.addNestedTestPhoto('fixture-nested-remove.jpg', original)
   let app, browser
@@ -59,12 +59,58 @@ test('a nested gallery shows its own cached photos before refreshing and removes
   const canvas = page.locator('.storage-canvas')
   const item = name => canvas.getByRole('button', { name, exact: true })
   await item('fixture-root.jpg').locator('img:not(.media-photo-loader)').waitFor()
+  let injectedFailure = 0, retryRequests = 0
+  const omitCombinedPhotos = async route => {
+    const url = new URL(route.request().url())
+    if (url.searchParams.has('directory') && url.searchParams.get('withPhotos') === '1') {
+      const response = await route.fetch(), value = await response.json()
+      delete value.photos
+      await route.fulfill({ response, json: value }); return
+    }
+    await route.continue()
+  }
+  const failFirstPhotoPage = async route => {
+    const url = new URL(route.request().url())
+    if (url.searchParams.has('directory') && !url.searchParams.has('cursor')) {
+      if (!injectedFailure++) { await route.fulfill({ status: 503, json: { error: 'unavailable' } }); return }
+      retryRequests++
+    }
+    await route.continue()
+  }
+  await page.route('**/v1/plugins/media/photo-directories?*', omitCombinedPhotos)
+  await page.route('**/v1/plugins/media/photos?*', failFirstPhotoPage)
   await item('nested').dblclick()
   await item('fixture-nested-extra-000.jpg').waitFor()
-  for (let attempt = 0; attempt < 12 && !(await item('fixture-nested-keep.jpg').count()); attempt++) {
+  assert.equal(injectedFailure >= 1, true); assert.equal(retryRequests >= 1, true)
+  assert.equal(await page.getByText('暂时无法加载更多照片。').count(), 0, 'a transient error is retried automatically')
+  await page.unroute('**/v1/plugins/media/photo-directories?*', omitCombinedPhotos)
+  await page.unroute('**/v1/plugins/media/photos?*', failFirstPhotoPage)
+  let indexInspection
+  for (let attempt = 0; attempt < 120; attempt++) {
+    indexInspection = await page.evaluate(async () => new Promise(resolve => {
+      const request = indexedDB.open('cordiss.remote-thumbnails.v1', 1)
+      request.onerror = () => resolve({ count: 0, maxBytes: 0, plaintext: false })
+      request.onsuccess = () => {
+        const db = request.result, get = db.transaction('images', 'readonly').objectStore('images').getAll()
+        get.onerror = () => { db.close(); resolve({ count: 0, maxBytes: 0, plaintext: false }) }
+        get.onsuccess = () => {
+          const rows = get.result.filter(row => row.kind === 'photo-directory'); db.close()
+          resolve({ count: rows.length, maxBytes: Math.max(0, ...rows.map(row => row.data.byteLength)),
+            plaintext: rows.some(row => new TextDecoder().decode(row.data).includes('fixture-nested')) })
+        }
+      }
+    }))
+    if (indexInspection.maxBytes > 80_000) break
+    await page.waitForTimeout(250)
+  }
+  assert(indexInspection.maxBytes > 80_000 && !indexInspection.plaintext,
+    `whole-folder index must be encrypted and available without scrolling: ${JSON.stringify(indexInspection)}`)
+  assert.equal(await item('fixture-nested-keep.jpg').count(), 0, 'background indexing does not render the whole folder')
+  for (let attempt = 0; attempt < 20 && !(await item('fixture-nested-keep.jpg').count()); attempt++) {
     await page.locator('.app-main').evaluate(element => { element.scrollTop = element.scrollHeight })
     await page.waitForTimeout(250)
   }
+  await item('fixture-nested-keep.jpg').scrollIntoViewIfNeeded()
   await item('fixture-nested-keep.jpg').locator('img:not(.media-photo-loader)').waitFor()
   await item('fixture-nested-remove.jpg').locator('img:not(.media-photo-loader)').waitFor()
   await page.waitForFunction(async () => {
@@ -81,8 +127,41 @@ test('a nested gallery shows its own cached photos before refreshing and removes
   }, null, { timeout: 10_000 })
   await page.waitForTimeout(500)
 
+  await page.locator('.app-main').evaluate(element => { element.scrollTop = 0 })
+  await page.reload(); await item('nested').waitFor()
+  let unchangedPageReads = 0
+  const countUnchangedPages = request => {
+    const url = new URL(request.url())
+    if (url.pathname === '/v1/plugins/media/photos' && url.searchParams.has('directory') && url.searchParams.has('cursor')) unchangedPageReads++
+  }
+  page.on('request', countUnchangedPages)
+  await item('nested').dblclick(); await item('fixture-nested-extra-000.jpg').waitFor()
+  await page.waitForTimeout(1500)
+  assert(unchangedPageReads <= 1, 'a recently indexed, unchanged folder is not fully scanned again')
+  page.off('request', countUnchangedPages)
+  let laterFailure = false, laterRetry = 0
+  const failLaterPage = async route => {
+    const url = new URL(route.request().url())
+    if (url.searchParams.has('directory') && url.searchParams.has('cursor')) {
+      if (!laterFailure) { laterFailure = true; await route.fulfill({ status: 503, json: { error: 'unavailable' } }); return }
+      laterRetry++
+    }
+    await route.continue()
+  }
+  await page.route('**/v1/plugins/media/photos?*', failLaterPage)
+  await page.locator('.app-main').evaluate(element => { element.scrollTop = element.scrollHeight })
+  for (let attempt = 0; attempt < 20 && !laterRetry; attempt++) {
+    await page.locator('.app-main').evaluate(element => { element.scrollTop = element.scrollHeight })
+    await page.waitForTimeout(150)
+  }
+  assert.equal(laterFailure, true); assert(laterRetry >= 1, 'later photo pages retry transient errors')
+  assert.equal(await page.getByText('暂时无法加载更多照片。').count(), 0)
+  await page.unroute('**/v1/plugins/media/photos?*', failLaterPage)
+
+  await page.locator('.app-main').evaluate(element => { element.scrollTop = 0 })
   await page.reload(); await item('nested').waitFor()
   sftp.removeNestedTestPhoto('fixture-nested-remove.jpg')
+  sftp.addNestedTestPhoto('fixture-nested-new.jpg', original)
   const liveKeep = Promise.withResolvers(), thumbnailRequests = new Set()
   const observeRequest = request => {
     if (new URL(request.url()).pathname.endsWith('/photo-thumbnail')) thumbnailRequests.add(request.url())
@@ -110,14 +189,20 @@ test('a nested gallery shows its own cached photos before refreshing and removes
   await page.route('**/v1/actions/media.photo-cache-check', holdNested)
   try {
     await item('nested').dblclick()
-    await item('fixture-nested-extra-122.jpg').waitFor({ timeout: 6000 })
-    await page.locator('.app-main').evaluate(element => { element.scrollTop = element.scrollHeight })
+    await item('fixture-nested-extra-000.jpg').waitFor({ timeout: 6000 })
+    for (let attempt = 0; attempt < 20 && !(await item('fixture-nested-keep.jpg').count()); attempt++) {
+      await page.locator('.app-main').evaluate(element => { element.scrollTop = element.scrollHeight })
+      await page.waitForTimeout(150)
+    }
+    await item('fixture-nested-extra-381.jpg').waitFor({ timeout: 6000 })
+    await item('fixture-nested-keep.jpg').scrollIntoViewIfNeeded()
     await item('fixture-nested-keep.jpg').locator('img:not(.media-photo-loader)').waitFor({ timeout: 6000 })
     await item('fixture-nested-remove.jpg').locator('img:not(.media-photo-loader)').waitFor({ timeout: 6000 })
     assert.ok(blocked > 0, 'cached folder appears while live requests are still waiting')
   } finally { gate.resolve() }
   await item('fixture-nested-remove.jpg').waitFor({ state: 'detached', timeout: 15_000 })
   await item('fixture-nested-keep.jpg').waitFor()
+  await item('fixture-nested-new.jpg').waitFor({ timeout: 15_000 })
   const keepThumbnail = await Promise.race([liveKeep.promise,
     new Promise((_, reject) => setTimeout(() => reject(new Error('live cached photo was not revalidated')), 10_000))])
   await item('fixture-nested-keep.jpg').scrollIntoViewIfNeeded()
@@ -158,6 +243,35 @@ test('a nested gallery shows its own cached photos before refreshing and removes
   const renewedDirectory = await Promise.race([recovered.promise,
     new Promise((_, reject) => setTimeout(() => reject(new Error('directory token was not renewed')), 10_000))])
   assert.notEqual(renewedDirectory, staleDirectory)
+  for (let attempt = 0; attempt < 20 && !(await item('fixture-nested-keep.jpg').count()); attempt++) {
+    await page.locator('.app-main').evaluate(element => { element.scrollTop = element.scrollHeight })
+    await page.waitForTimeout(150)
+  }
   await item('fixture-nested-keep.jpg').waitFor()
   await page.unroute('**/v1/plugins/media/photo-directories?*', expireOnce)
+
+  const cacheModule = await readFile(new URL('../plugins/external-storage/thumbnail-cache.js', import.meta.url), 'utf8')
+  const cacheChecks = await page.evaluate(async code => {
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
+    try {
+      const cache = await import(url), key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+      const context = { namespace: 'synthetic-eviction', key }, signal = new AbortController().signal
+      await cache.writePhotoDirectoryCache(context, 'visited-folder', { entries: [{ name: 'newest' }], complete: true, scannedAt: 200 }, signal)
+      await cache.writePhotoDirectoryCache(context, 'visited-folder', { entries: [{ name: 'older' }], complete: true, scannedAt: 100 }, signal)
+      const newest = (await cache.readPhotoDirectoryCache(context, 'visited-folder'))?.entries[0]?.name
+      const isolated = await cache.readPhotoDirectoryCache({ ...context, namespace: 'synthetic-other' }, 'visited-folder')
+      const largeEntries = Array.from({ length: 2651 }, (_, i) => ({ cacheId: 'synthetic-' + i, cacheVersion: 'v1', name: 'photo-' + i }))
+      await cache.writePhotoDirectoryCache(context, 'large-folder', { entries: largeEntries, complete: true, scannedAt: 200 }, signal)
+      const large = await cache.readPhotoDirectoryCache(context, 'large-folder')
+      const largeCount = (await cache.filterDeniedThumbnailCacheEntries(context, large.entries)).length
+      const image = new Blob([new Uint8Array(200)], { type: 'image/png' })
+      for (let i = 0; i < 260; i++) await cache.writeThumbnailCache(context, 'thumbnail-' + i, 'v1', image, signal)
+      const survives = (await cache.readPhotoDirectoryCache(context, 'visited-folder'))?.complete === true
+      await cache.clearThumbnailCache(context.namespace, { includeDirectories: true })
+      const cleared = (await cache.readPhotoDirectoryCache(context, 'visited-folder')) === null
+      return { newest, isolated, largeCount, survives, cleared }
+    } finally { URL.revokeObjectURL(url) }
+  }, cacheModule)
+  assert.deepEqual(cacheChecks, { newest: 'newest', isolated: null, largeCount: 2651, survives: true, cleared: true },
+    'folder indexes are isolated, ordered, retained alongside thumbnails, and cleared on invalidation')
 })

@@ -1,7 +1,9 @@
 const databaseName = 'cordiss.remote-thumbnails.v1'
 const maxEntries = 256
+const maxPhotoDirectories = 32
 const maxBytes = 32 * 1024 * 1024
 const maxItemBytes = 2 * 1024 * 1024
+const maxPhotoDirectoryBytes = 16 * 1024 * 1024
 const maxAgeMs = 7 * 24 * 60 * 60 * 1000
 const encoder = new TextEncoder()
 const allowed = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif', 'image/bmp'])
@@ -11,6 +13,16 @@ const invalidated = new Set()
 const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('cordiss.remote-thumbnails.v1') : null
 let active = 0
 let lastTouch = 0
+
+function cacheCryptoAvailable() {
+  try {
+    const cryptography = globalThis.crypto, subtle = cryptography?.subtle
+    if (globalThis.isSecureContext !== true || typeof cryptography?.getRandomValues !== 'function' ||
+        !['digest', 'importKey', 'encrypt', 'decrypt'].every(name => typeof subtle?.[name] === 'function')) return false
+    cryptography.getRandomValues(new Uint8Array(1))
+    return true
+  } catch { return false }
+}
 
 function touchTime() {
   lastTouch = Math.max(Date.now() * 1000, lastTouch + 1)
@@ -90,6 +102,7 @@ function transactionDone(transaction) {
 
 const guardId = namespace => 'guard:' + namespace
 export async function thumbnailCacheLease(namespace) {
+  if (!cacheCryptoAvailable()) return null
   const db = await openCache()
   try {
     const row = await requestResult(db.transaction('metadata', 'readonly').objectStore('metadata').get(guardId(namespace)))
@@ -124,6 +137,7 @@ async function removeKey(db, id) {
 }
 
 export async function hasThumbnailCache(context, id, version) {
+  if (!cacheCryptoAvailable()) return false
   const key = await cacheKey(context, id, version), db = await openCache()
   try {
     const transaction = db.transaction('metadata', 'readonly')
@@ -134,12 +148,14 @@ export async function hasThumbnailCache(context, id, version) {
 }
 
 async function readEncrypted(context, id, version, kind) {
+  if (!cacheCryptoAvailable()) return null
   const key = await cacheKey(context, id, version), db = await openCache()
   try {
     const transaction = db.transaction('images', 'readonly')
     const row = await requestResult(transaction.objectStore('images').get(key))
     if (!row || row.namespace !== context.namespace || row.kind !== kind ||
-        !(row.data instanceof ArrayBuffer) || !(row.iv instanceof Uint8Array) || row.data.byteLength > maxItemBytes + 16 ||
+        !(row.data instanceof ArrayBuffer) || !(row.iv instanceof Uint8Array) ||
+        row.data.byteLength > (kind === 'photo-directory' ? maxPhotoDirectoryBytes : maxItemBytes) + 16 ||
         !Number.isFinite(row.savedAt) || row.savedAt > Date.now() || Date.now() - row.savedAt > maxAgeMs ||
         (kind === 'thumbnail' ? !allowed.has(row.mime) : row.mime !== 'application/json')) {
       if (row) await removeKey(db, key).catch(() => {})
@@ -175,10 +191,11 @@ export async function readDirectoryCache(context, path) {
   } catch { return null }
 }
 
-async function writeEncrypted(context, id, version, blob, signal, epoch, kind, lease) {
-  if (!(blob instanceof Blob) || blob.size <= 0 || blob.size > maxItemBytes ||
-      (kind === 'thumbnail' ? !allowed.has(blob.type) : blob.type !== 'application/json')) return
+async function writeEncrypted(context, id, version, blob, signal, epoch, kind, lease, observedAt) {
   signal?.throwIfAborted()
+  if (!cacheCryptoAvailable()) return
+  if (!(blob instanceof Blob) || blob.size <= 0 || blob.size > (kind === 'photo-directory' ? maxPhotoDirectoryBytes : maxItemBytes) ||
+      (kind === 'thumbnail' ? !allowed.has(blob.type) : blob.type !== 'application/json')) return
   if (epoch !== thumbnailCacheEpoch(context.namespace)) return
   const key = await cacheKey(context, id, version), iv = crypto.getRandomValues(new Uint8Array(12)), savedAt = Date.now()
   const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv,
@@ -200,16 +217,24 @@ async function writeEncrypted(context, id, version, blob, signal, epoch, kind, l
       const read = metadata.getAll()
       read.onsuccess = () => {
         try {
+          const prior = read.result.find(row => row.id === key)
+          if (kind === 'photo-directory' && Number.isFinite(prior?.observedAt) && prior.observedAt > observedAt) return
           const rows = read.result.filter(row => row.kind !== 'guard' && row.id !== key).sort((a, b) => a.touched - b.touched)
           let bytes = rows.reduce((sum, row) => sum + row.size, 0) + encrypted.byteLength
-          while (rows.length >= maxEntries || bytes > maxBytes) {
-            const oldest = rows.shift()
-            if (!oldest) break
+          for (;;) {
+            const photoRows = rows.filter(row => row.kind === 'photo-directory').length
+            const folders = photoRows + Number(kind === 'photo-directory')
+            const ordinary = rows.length - photoRows + Number(kind !== 'photo-directory')
+            let index = ordinary > maxEntries ? rows.findIndex(row => row.kind !== 'photo-directory') :
+              folders > maxPhotoDirectories ? rows.findIndex(row => row.kind === 'photo-directory') : bytes > maxBytes ? 0 : -1
+            if (index < 0 || !rows.length) break
+            const [oldest] = rows.splice(index, 1)
             bytes -= oldest.size
             images.delete(oldest.id); metadata.delete(oldest.id)
           }
           images.put({ id: key, namespace: context.namespace, mime: blob.type, kind, iv, data: encrypted, savedAt })
-          metadata.put({ id: key, namespace: context.namespace, kind, size: encrypted.byteLength, touched: touchTime(), savedAt })
+          metadata.put({ id: key, namespace: context.namespace, kind, size: encrypted.byteLength, touched: touchTime(), savedAt,
+            ...(kind === 'photo-directory' && { observedAt }) })
         } catch { try { transaction.abort() } catch {} }
       }
     }
@@ -218,11 +243,15 @@ async function writeEncrypted(context, id, version, blob, signal, epoch, kind, l
 }
 
 export async function writeThumbnailCache(context, id, version, blob, signal, epoch = thumbnailCacheEpoch(context.namespace), lease) {
+  signal?.throwIfAborted()
+  if (!cacheCryptoAvailable()) return
   const generation = lease ?? await thumbnailCacheLease(context.namespace)
   return writeEncrypted(context, id, version, blob, signal, epoch, 'thumbnail', generation)
 }
 
 export async function writeDirectoryCache(context, path, listing, signal) {
+  signal?.throwIfAborted()
+  if (!cacheCryptoAvailable()) return
   const lease = await thumbnailCacheLease(context.namespace)
   const entries = listing.entries.map(entry => ({
     id: entry.id, name: entry.name, kind: entry.kind, size: entry.size, updatedAt: entry.updatedAt,
@@ -233,6 +262,28 @@ export async function writeDirectoryCache(context, path, listing, signal) {
   }))
   const blob = new Blob([JSON.stringify({ entries, truncated: listing.truncated === true, expiresAt: Date.now() + maxAgeMs })], { type: 'application/json' })
   return writeEncrypted(context, 'directory:' + path, 'v1', blob, signal, thumbnailCacheEpoch(context.namespace), 'directory', lease)
+}
+
+// A photo folder is one LRU entry, so evicting old thumbnails never leaves a
+// partially written collection of directory chunks. The common byte budget
+// still applies across all sources and thumbnails.
+export async function readPhotoDirectoryCache(context, path) {
+  const blob = await readEncrypted(context, 'photo-directory:' + path, 'v1', 'photo-directory')
+  if (!blob) return null
+  try {
+    const value = JSON.parse(await blob.text())
+    return Number.isFinite(value?.expiresAt) && value.expiresAt > Date.now() ? value : null
+  } catch { return null }
+}
+
+export async function writePhotoDirectoryCache(context, path, listing, signal) {
+  signal?.throwIfAborted()
+  if (!cacheCryptoAvailable()) return
+  const lease = await thumbnailCacheLease(context.namespace)
+  const blob = new Blob([JSON.stringify({ ...listing, expiresAt: Date.now() + maxAgeMs })], { type: 'application/json' })
+  if (blob.size > maxPhotoDirectoryBytes) throw new Error('photo_cache_capacity')
+  await writeEncrypted(context, 'photo-directory:' + path, 'v1', blob, signal,
+    thumbnailCacheEpoch(context.namespace), 'photo-directory', lease, listing.scannedAt)
 }
 
 export async function clearThumbnailCache(namespace, { includeDirectories = false } = {}) {
@@ -253,7 +304,7 @@ export async function clearThumbnailCache(namespace, { includeDirectories = fals
       const item = cursor.result
       if (!item) return
       if (item.value.namespace === namespace && item.value.kind !== 'guard' &&
-          (includeDirectories || item.value.kind !== 'directory')) { images.delete(item.key); item.delete() }
+          (includeDirectories || !['directory', 'photo-directory'].includes(item.value.kind))) { images.delete(item.key); item.delete() }
       item.continue()
     }
     await transactionDone(transaction)

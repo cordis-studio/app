@@ -197,6 +197,11 @@ function entryOf(item, info = item.attrs) {
     ...(!directory && !regular && { special: item.attrs?.isSymbolicLink?.() ? 'symlink' : 'special' }) }
 }
 
+function directoryStamp(attributes) {
+  if (!attributes?.isDirectory?.() || !Number.isSafeInteger(attributes.mtime) || attributes.mtime < 0) return null
+  return JSON.stringify([attributes.mtime, Number.isSafeInteger(attributes.size) && attributes.size >= 0 ? attributes.size : null])
+}
+
 function canonicalPath(value) {
   if (typeof value !== 'string' || !value.startsWith('/') || value.length > 8192 || /[\p{Cc}\p{Cs}]/u.test(value)) {
     throw new SftpReadError('invalid_response', 502)
@@ -267,10 +272,15 @@ export async function listSftpDirectory(source, parts, signal, cursor = 0, photo
         if (entry) entries.push(entry)
       }
     }
-    if (photoScope) await verifyPhotoScope(session, parts, photoScope)
+    let directoryVersion = null
+    if (photoScope) {
+      await verifyPhotoScope(session, parts, photoScope)
+      const before = directoryStamp(attributes), after = directoryStamp(await invoke(session, 'stat', path))
+      if (before && before === after) directoryVersion = before
+    }
     signal.throwIfAborted()
     entries.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name))
-    return { entries, truncated: false, ...(nextCursor !== null && { nextCursor }) }
+    return { entries, truncated: false, ...(directoryVersion && { directoryVersion }), ...(nextCursor !== null && { nextCursor }) }
   } catch (error) { if (signal.aborted) signal.throwIfAborted(); throw fail(error) }
   finally {
     if (handle && !signal.aborted && !session.closed) await invoke(session, 'close', handle).catch(() => {})

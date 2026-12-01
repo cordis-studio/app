@@ -4,7 +4,7 @@ import ssh2 from 'ssh2'
 const { Server, utils } = ssh2
 const { OPEN_MODE, STATUS_CODE } = utils.sftp
 
-function attributes(mode, size = 0) { return { mode, size, uid: 1000, gid: 1000, atime: 1000, mtime: 1000 } }
+function attributes(mode, size = 0, mtime = 1000) { return { mode, size, uid: 1000, gid: 1000, atime: 1000, mtime } }
 function validPair() {
   for (let attempt = 0; attempt < 10; attempt++) {
     const pair = utils.generateKeyPairSync('ed25519')
@@ -66,7 +66,7 @@ export async function fixture() {
           const metadata = (id, path, follow) => {
             const row = info(path, follow)
             if (!row) return sftp.status(id, STATUS_CODE.NO_SUCH_FILE)
-            sftp.attrs(id, attributes(row.mode, row.bytes?.length ?? 0))
+            sftp.attrs(id, attributes(row.mode, row.bytes?.length ?? 0, row.mtime ?? 1000))
           }
           sftp.on('LSTAT', (id, path) => metadata(id, path, false))
           sftp.on('REALPATH', (id, path) => {
@@ -152,10 +152,12 @@ export async function fixture() {
       if (!/^fixture-[a-z0-9.-]+$/i.test(name)) throw new Error('invalid_synthetic_name')
       if (!files.has('/data/nested')) files.set('/data/nested', { mode: constants.S_IFDIR | 0o755 })
       files.set('/data/nested/' + name, { mode: constants.S_IFREG | 0o644, bytes: contents })
+      files.get('/data/nested').mtime = (files.get('/data/nested').mtime ?? 1000) + 1
     },
     removeNestedTestPhoto(name) {
       if (!/^fixture-[a-z0-9.-]+$/i.test(name)) throw new Error('invalid_synthetic_name')
       files.delete('/data/nested/' + name)
+      files.get('/data/nested').mtime = (files.get('/data/nested').mtime ?? 1000) + 1
     },
     populate(count) { for (let i = 0; i < count; i++) files.set('/entry-' + String(i).padStart(4, '0'),
       { mode: constants.S_IFREG | 0o644, bytes: Buffer.from('x') }) },
