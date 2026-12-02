@@ -66,10 +66,15 @@ class NasAdapter:
   except (OSError,ValueError,subprocess.TimeoutExpired):raise ReleaseError('operation_unknown') from None
 
  def ssh_json(self,code,payload,timeout=30):
-  cmd='sudo -n /usr/bin/python3 -I -S -B -c '+shlex.quote(code)
+  # Some NAS SSH implementations reset sessions with a long exec command.
+  # Send the trusted control program and JSON input over stdin instead; the
+  # remote command stays short and never interpolates caller data into a shell.
+  require(isinstance(code,str) and len(code.encode())<=256*1024,'control_unverified')
+  launcher="import io,json,sys; p=json.load(sys.stdin); sys.stdin=io.StringIO(json.dumps(p['input'])); exec(compile(p['code'],'<cordiss-control>','exec'))"
+  cmd='sudo -n /usr/bin/python3 -I -S -B -c '+shlex.quote(launcher)
   try:
    r=subprocess.run(['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8','-o','LogLevel=ERROR',self.context['sshAlias'],cmd],
-    input=json.dumps(payload).encode(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout)
+    input=json.dumps({'code':code,'input':payload}).encode(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout)
    require(r.returncode==0,'target_unverified');return json.loads(r.stdout)
   except (OSError,ValueError,subprocess.TimeoutExpired):raise ReleaseError('target_unverified') from None
 

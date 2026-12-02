@@ -1,4 +1,4 @@
-import ast,base64,hashlib,json,os,pathlib,runpy,subprocess,tempfile,unittest
+import ast,base64,hashlib,json,os,pathlib,runpy,shlex,subprocess,sys,tempfile,unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 from core import Journal,ReleaseError,cutover,write_json
@@ -8,6 +8,25 @@ from source_build import source_context,static_cache
 from target_image import transfer
 
 class FullSourceTests(unittest.TestCase):
+ def test_ssh_control_program_uses_short_command_and_preserves_json_input(self):
+  adapter=object.__new__(NasAdapter);adapter.context={'sshAlias':'fixture-host'}
+  real_run=subprocess.run;seen=[]
+  def local_ssh(args,**kwargs):
+   command=shlex.split(args[-1]);self.assertEqual(command[:6],['sudo','-n','/usr/bin/python3','-I','-S','-B'])
+   self.assertEqual(command[6],'-c');self.assertLess(len(args[-1]),512)
+   seen.append(json.loads(kwargs['input']))
+   return real_run([sys.executable,'-I','-S','-B','-c',command[7]],input=kwargs['input'],
+                   stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10)
+  code="import json,sys\np=json.load(sys.stdin)\nprint(json.dumps({'payload':p,'main':__name__=='__main__'}))\n#"+'x'*16000
+  payload={'name':'图库 \' ` $()','items':[1,{'nested':True}]}
+  with patch('nas.subprocess.run',side_effect=local_ssh):result=adapter.ssh_json(code,payload)
+  self.assertEqual(result,{'payload':payload,'main':True});self.assertEqual(seen[0]['code'],code)
+
+ def test_ssh_control_failure_is_reported_without_accepting_output(self):
+  adapter=object.__new__(NasAdapter);adapter.context={'sshAlias':'fixture-host'}
+  with patch('nas.subprocess.run',return_value=SimpleNamespace(returncode=1,stdout=b'{"status":"ok"}')):
+   with self.assertRaisesRegex(ReleaseError,'target_unverified'):adapter.ssh_json('print(1)',{})
+
  def test_cache_gateway_proof_is_scoped_and_conflicts_are_rejected(self):
   module=runpy.run_path(str(pathlib.Path(__file__).with_name('control')/'setup-cache-gateway.py'),run_name='cache_fixture')
   token=base64.urlsafe_b64encode(b'a'*32).decode().rstrip('=')
