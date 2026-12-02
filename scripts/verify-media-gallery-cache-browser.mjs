@@ -330,3 +330,99 @@ test('a large nested gallery builds a bounded whole-folder cache and recovers fr
     await page.unroute('**/v1/plugins/media/photo-sources', withholdSource)
   }
 })
+
+test('the home gallery and gallery shortcut share one writable folder and its linked photo sources', { timeout: 90_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cordiss-gallery-unified-'))
+  const credentials = { username: 'unified-gallery', password: 'unified-gallery-fixture-password' }
+  const identity = openIdentityStore({ databasePath: join(dir, 'identity/identity.sqlite') })
+  const { id } = await identity.bootstrapAdministrator({ ...credentials, permissions: administratorPermissions })
+  identity.close()
+  const sftp = await fixture()
+  let app, browser
+  t.after(async () => {
+    try { await browser?.close() } finally {
+      try { await app?.close(); await new Promise(done => sftp.server.close(done)) } finally { await rm(dir, { recursive: true, force: true }) }
+    }
+  })
+  sftp.addTestPhoto('fixture-source-photo.jpg', jpeg)
+  app = await startApplication({ port: 0, bindHost: '127.0.0.1', allowLoopbackSecureContext: true,
+    dataDirectory: dir, pluginStore: [], hostFiles: [], externalStorage: [] },
+  { verifySftpPolicy: async () => ({ allowed: true, stamp: 'a'.repeat(64) }),
+    webRoot: pathToFileURL(resolve(process.env.CORDISS_TEST_WEB_ROOT ?? 'dist') + '/') })
+  const origin = `http://127.0.0.1:${app.address.port}`
+  const executablePath = process.env.CORDISS_CHROME_PATH ||
+    (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined)
+  browser = await chromium.launch(executablePath ? { executablePath, headless: true } : { channel: 'chrome', headless: true })
+  const context = await browser.newContext({ locale: 'zh-CN', hasTouch: true, viewport: { width: 1280, height: 850 } })
+  const page = await context.newPage(); page.setDefaultTimeout(10_000)
+  const errors = []; page.on('pageerror', error => errors.push(error.message))
+  assert.equal((await context.request.post(origin + '/v1/plugins/identity/login', { headers: { Origin: origin }, data: credentials })).status(), 200)
+  async function action(name, input) {
+    const response = await context.request.post(origin + '/v1/actions/external-storage.' + name,
+      { headers: { Origin: origin }, data: { input } })
+    assert.equal(response.status(), 200, name)
+    return (await response.json()).result
+  }
+  const source = await action('sftp-save-source', { label: 'Synthetic NAS', host: sftp.source.host, port: sftp.source.port,
+    username: sftp.source.username, fingerprint: sftp.source.fingerprint })
+  sftp.setPublicKey(source.publicKey)
+  await action('sftp-activate', { id: source.id, revision: source.revision })
+  await action('photo-virtual-save', { source: source.id, label: 'NAS 测试相册', parts: ['data'], groupIds: [] })
+  const storage = origin + '/v1/plugins/storage/user/' + id
+  const root = await (await context.request.get(storage + '/entries')).json()
+  const gallery = root.find(entry => entry.name === '图库' && entry.kind === 'directory')
+  assert.ok(gallery)
+  assert.equal((await context.request.post(storage + '/entries', { headers: { Origin: origin },
+    data: { name: '个人相册', parentId: gallery.id } })).status(), 201)
+  const item = name => page.locator('.storage-canvas').getByRole('button', { name, exact: true })
+  const shortcut = () => page.locator('#module-list').getByRole('link', { name: '图库', exact: true })
+  await page.goto(origin + '/app/plugins/storage/users/' + id + '/' + encodeURIComponent('图库'))
+  await page.waitForURL(url => url.pathname === '/app/plugins/storage/media')
+  await item('NAS 测试相册').waitFor(); await item('个人相册').waitFor()
+  await page.getByRole('button', { name: '新建虚拟目录', exact: true }).waitFor()
+  assert.equal(await item('音乐').count(), 0)
+  assert.equal(await item('视频').count(), 0)
+  assert.equal(await item('图库').count(), 0)
+  const first = await page.locator('.storage-canvas [data-file-entry]').evaluateAll(rows => rows.map(row => row.getAttribute('data-file-entry')).sort())
+  await shortcut().click()
+  await item('NAS 测试相册').waitFor(); await item('个人相册').waitFor()
+  assert.deepEqual(await page.locator('.storage-canvas [data-file-entry]').evaluateAll(rows => rows.map(row => row.getAttribute('data-file-entry')).sort()), first)
+  await page.locator('#module-list').getByRole('link', { name: '主目录', exact: true }).click()
+  await item('图库').dblclick()
+  await page.waitForURL(url => url.pathname === '/app/plugins/storage/media')
+  await item('NAS 测试相册').waitFor(); await item('个人相册').waitFor()
+  await page.locator('input[type=file]').setInputFiles({ name: '个人照片.jpg', mimeType: 'image/jpeg', buffer: jpeg })
+  const upload = page.getByRole('dialog', { name: '上传文件' })
+  await upload.getByText('已完成', { exact: true }).waitFor()
+  await upload.getByRole('button', { name: '关闭', exact: true }).click()
+  await item('个人照片.jpg').waitFor()
+  await item('个人照片.jpg').locator('img').waitFor()
+  await page.waitForFunction(() => [...document.querySelectorAll('.storage-file-name')]
+    .some(button => button.getAttribute('aria-label') === '个人照片.jpg' && button.querySelector('img')?.naturalWidth > 0))
+  assert.ok((await (await context.request.get(storage + '/entries?parentId=' + gallery.id)).json()).some(entry => entry.name === '个人照片.jpg'))
+  await item('个人相册').click({ button: 'right' })
+  await page.getByRole('button', { name: '重命名', exact: true }).click()
+  const rename = page.getByRole('dialog', { name: '重命名' })
+  await rename.getByLabel('名称', { exact: true }).fill('个人相册改名')
+  await rename.getByRole('button', { name: '保存', exact: true }).click()
+  await item('个人相册改名').waitFor()
+  await item('个人相册改名').dblclick()
+  await page.waitForURL(url => decodeURIComponent(url.pathname).endsWith('/图库/个人相册改名'))
+  await shortcut().click(); await item('个人相册改名').waitFor()
+  await item('个人相册改名').click()
+  await item('NAS 测试相册').click({ modifiers: ['Meta'] })
+  assert.equal(await page.locator('.storage-canvas [data-file-selected="true"]').count(), 2)
+  assert.equal(await item('NAS 测试相册').getAttribute('draggable'), 'false')
+  assert.equal(await page.getByRole('button', { name: '批量移到回收站' }).count(), 0,
+    'a linked source cannot be included in a destructive file operation')
+  await item('NAS 测试相册').dblclick()
+  await item('fixture-source-photo.jpg').waitFor()
+  await shortcut().click(); await item('个人照片.jpg').waitFor(); await item('NAS 测试相册').waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await item('个人照片.jpg').waitFor(); await item('NAS 测试相册').waitFor()
+  await item('NAS 测试相册').tap()
+  await item('fixture-source-photo.jpg').waitFor()
+  assert.deepEqual(errors, [])
+  await context.close()
+})

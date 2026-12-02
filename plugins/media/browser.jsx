@@ -194,7 +194,7 @@ export function createMediaPreview(React, useSession) {
 }
 
 export function createMediaPage({ React, ui, icons = {}, useSession, requestPlugin, invokeAction, session, locationHref, sharedOnly = false,
-  FilePage, useFileToolbar, useWorkspace,
+  FilePage, useFileToolbar, useWorkspace, useFileMenuContributions,
   useTranslation, useRevalidatedResource, photoCacheBridge }) {
   const { useCallback, useEffect, useLayoutEffect, useRef, useState } = React
   const { Button, StatusMessage, PageProgress } = ui
@@ -209,6 +209,7 @@ export function createMediaPage({ React, ui, icons = {}, useSession, requestPlug
     const navigation = useNavigation()
     const renderFileToolbar = useFileToolbar?.()
     const workspace = useWorkspace?.()
+    const fileMenuContributions = useFileMenuContributions?.()
     const [photoLoading, setPhotoLoading] = useState(false)
     const [directoryLoading, setDirectoryLoading] = useState(false)
     const [photoStale, setPhotoStale] = useState(false)
@@ -351,7 +352,8 @@ export function createMediaPage({ React, ui, icons = {}, useSession, requestPlug
       {galleryRoot && <GalleryRoot key={JSON.stringify([photoIdentity, sharedOnly])} principal={principal} sources={sources}
         sourcesReady={sourceState.phase === 'ready'} sharedOnly={sharedOnly} {...{ t, locale, FilePage }}
         renderToolbar={renderFileToolbar} compact={workspace?.compact} toolbarActions={galleryActions} personalImageHref={mediaUrl}
-        onDirectoryLoading={setDirectoryLoading} onSelectSource={id => chooseSource({ target: { value: 'nas:' + id } })} />}
+        {...{ workspace, fileMenuContributions }} onDirectoryLoading={setDirectoryLoading}
+        onSelectSource={id => chooseSource({ target: { value: 'nas:' + id } })} />}
       {selectedSource && <GalleryExplorer key={JSON.stringify([photoIdentity, selectedSource.id, sourceRevision])}
         source={selectedSource} sharedOnly={sharedOnly} cached={cached} t={t} PhotoGallery={PhotoGallery} onDirectoryLoading={setDirectoryLoading}
         onBackToRoot={backToGalleryRoot} {...{ FilePage }} renderToolbar={renderFileToolbar} compact={workspace?.compact} toolbarActions={galleryActions}

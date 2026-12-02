@@ -14,7 +14,7 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
   const FolderIcon = icons.FolderOpen ?? icons.Image
 
   function GalleryRoot({ principal, sources, sourcesReady, sharedOnly, t, locale, FilePage, renderToolbar, compact,
-    toolbarActions, personalImageHref, onSelectSource, onDirectoryLoading }) {
+    toolbarActions, personalImageHref, onSelectSource, onDirectoryLoading, workspace, fileMenuContributions }) {
     const [trail, setTrail] = useState([])
     const parentId = trail.at(-1)?.id ?? null
     const readPersonal = useCallback(async signal => {
@@ -29,6 +29,7 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
     useEffect(() => () => onDirectoryLoading(false), [onDirectoryLoading])
     const entries = !sharedOnly && state.phase === 'ready' ? state.value : []
     const folders = entries.filter(entry => entry.kind === 'directory')
+    const personalGallery = !sharedOnly && trail.length === 0 ? folders.find(entry => entry.name === '图库') : null
     const images = entries.filter(entry => mediaFormat(entry)?.kind === 'image').map(entry => ({ ...entry,
       mediaType: 'image', playable: true, path: trail.map(item => item.name) }))
     const virtuals = trail.length === 0 ? sources : []
@@ -72,6 +73,14 @@ export function createVirtualAlbumViews({ React, ui, icons, invokeAction, reques
         return <span className="storage-file-thumbnail-box"><img src={personalImageHref(item.id)} alt="" loading="lazy" decoding="async" /></span>
       },
     })
+    if (personalGallery) return <FilePage ownerId={principal.id} initialTrail={[personalGallery]} {...{ renderToolbar, compact, fileMenuContributions }}
+      onFolderNavigate={workspace?.onFolderNavigate} onReturnHome={workspace?.onReturnHome} onHomeChanged={workspace?.onHomeChanged}
+      clipboard={workspace?.clipboard} onVisitFolder={workspace?.onVisitFolder} onVisitFile={workspace?.onVisitFile}
+      showHiddenFiles={workspace?.showHiddenFiles} setShowHiddenFiles={workspace?.setShowHiddenFiles}
+      pinnedIds={workspace?.pinnedIds} onTogglePinned={workspace?.onTogglePinned} fileDropBridge={workspace?.fileDropBridge}
+      onScheduleBackup={workspace?.onGalleryScheduleBackup}
+      toolbarActions={toolbarActions.map(action => ({ ...action, run: action.onClick }))}
+      virtualFolderParentId={personalGallery.id} virtualFolders={sources} onOpenVirtualFolder={onSelectSource} showGalleryThumbnails />
     return <>
       <FilePage specialAdapter={gallery} {...{ renderToolbar, compact }} />
       {!sharedOnly && state.phase === 'unavailable' && <Button type="button" variant="outline" onClick={refresh}>{t('media.refresh')}</Button>}

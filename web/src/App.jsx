@@ -425,6 +425,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   const { state: homeState, refresh: refreshHome } = useRevalidatedResource(fileView && canReadFiles ? readHome : null)
   const homeFolders = homeState.phase === 'ready' ? homeState.value : []
   const homeFolder = homeFolders.find(item => item.id === fileView?.folderId)
+  const personalGalleryFolder = homeFolders.find(item => item.name === '图库')
   const recordedId = fileView?.folderId ?? previewId
   const record = recordedId && recentVisits.find(visit => recentVisitId(visit) === recordedId && Boolean(visit.file) === isRecentFile)
   const pinnedTrail = fileView?.type === 'folder' && pinnedFolders.find(path => path.at(-1).id === recordedId)
@@ -437,6 +438,14 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   const folderTrail = pathParts ? routePathState.phase === 'ready' ? routePathState.value : null
     : homeFolder ? [homeFolder] : trailState.phase === 'ready' ? trailState.value : null
   const folderTrailKey = folderTrail && JSON.stringify(folderTrail.map(({ id, name }) => ({ id, name })))
+  const personalGalleryPath = !location && fileOwnerId === principal.id && personalGalleryFolder &&
+    folderTrail?.[0]?.id === personalGalleryFolder.id
+  useEffect(() => {
+    if (!personalGalleryPath || folderTrail?.length !== 1 || backupFolderId || !['folder', 'user-path'].includes(fileView?.type)) return
+    const params = new URLSearchParams(navigation.search)
+    params.delete('q'); params.set('type', 'image')
+    navigation.replace(filesPath + '/media?' + params)
+  }, [personalGalleryPath, folderTrailKey, backupFolderId, fileView?.type, navigation.search])
   useEffect(() => {
     if (fileView?.type === 'location' && location?.root) navigation.replace(hostFolderPath(location.root) + navigation.search)
     else if (fileView?.type === 'folder' && folderTrailKey) navigation.replace(userFolderPath(principal.id, JSON.parse(folderTrailKey)) + navigation.search)
@@ -524,7 +533,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
           dropTarget: { locationId: null, parentId: null, name: t('files.recent'), kind: 'recent' } },
         { href: trashHref, label: t('files.trash'), icon: Trash2, sortId: 'builtin:trash', active: isTrash,
           dropTarget: { kind: 'trash' } },
-        { href: filesPath + '/media?type=image', label: t('files.galleryShortcut'), icon: Image, sortId: 'builtin:gallery', active: isGallery },
+        { href: filesPath + '/media?type=image', label: t('files.galleryShortcut'), icon: Image, sortId: 'builtin:gallery', active: isGallery || Boolean(personalGalleryPath) },
         ...standardShortcuts.flatMap(([name, icon]) => {
           const folder = homeFolders.find(item => item.name === name && !pinnedIds.has(item.id))
           return folder ? [managedFolderEntry(folder, icon)] : []
@@ -646,9 +655,11 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
       ariaDescribedBy: workspaceHeading.ariaDescribedBy, ...rootProps(rootTarget) }, ...localTrail]
 
   function navigateFileFolder(trail) {
-    const path = location?.root ? hostFolderPath(location.root, trail) : userFolderPath(fileOwnerId, trail)
+    const galleryRoot = !location && fileOwnerId === principal.id && trail.length === 1 && trail[0].id === personalGalleryFolder?.id
+    const path = galleryRoot ? filesPath + '/media' : location?.root ? hostFolderPath(location.root, trail) : userFolderPath(fileOwnerId, trail)
     const params = new URLSearchParams(navigation.search)
     params.delete('q')
+    if (galleryRoot) params.set('type', 'image')
     navigation.navigate(path + (params.size ? '?' + params : ''))
   }
 
@@ -786,6 +797,13 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
     const url = new URL(window.location.href)
     url.searchParams.set('backup-folder', folder.id); setBackupTarget(folder)
     closeOnMobile(); navigation.navigate(url.pathname + url.search + url.hash)
+  }
+  function openGalleryBackupEditor(folder) {
+    if (!personalGalleryFolder) return
+    const params = new URLSearchParams(navigation.search)
+    params.delete('type'); params.delete('photo-source'); params.delete('photo-virtual')
+    params.set('backup-folder', folder.id); setBackupTarget(folder)
+    closeOnMobile(); navigation.navigate(userFolderPath(principal.id, [personalGalleryFolder]) + '?' + params)
   }
   function closeBackupEditor() {
     const url = new URL(window.location.href)
@@ -979,6 +997,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
             showHiddenFiles, setShowHiddenFiles,
             pinnedIds, onTogglePinned: location || fileOwnerId !== principal.id ? undefined : togglePinned,
             onScheduleBackup: canScheduleBackup ? openBackupEditor : undefined,
+            onGalleryScheduleBackup: canScheduleBackup ? openGalleryBackupEditor : undefined,
             fileDropBridge: fileOwnerId === principal.id ? fileDropBridge : undefined,
           } : null}>
             <TaskWorkspace.Provider value={isTasks ? { taskId: taskId ?? null,

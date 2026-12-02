@@ -1542,7 +1542,8 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
 
   function FileBrowser({ principal, labels, location, ownerId = principal.id, initialTrail, renderToolbar, onReturnHome, onFolderNavigate, onHomeChanged, compact, clipboard,
     onVisitFolder, onVisitFile, initialPreviewId, showHiddenFiles, setShowHiddenFiles, pinnedIds, onTogglePinned, fileDropBridge,
-    fileMenuContributions, onScheduleBackup, remoteAdapter, saveToFiles, toolbarAction, toolbarActions }) {
+    fileMenuContributions, onScheduleBackup, remoteAdapter, saveToFiles, toolbarAction, toolbarActions,
+    virtualFolderParentId, virtualFolders, onOpenVirtualFolder, showGalleryThumbnails }) {
     const scope = `user/${encodeURIComponent(ownerId)}`
     const navigation = useNavigation()
     const initialParams = new URLSearchParams(navigation?.search ?? '')
@@ -1769,12 +1770,14 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     }, [folderKey, Boolean(listing), onVisitFolder])
 
     function itemCapabilities(file) {
+      if (file.gallerySource) return {}
       if (remoteAdapter && cachedView) return { ...file.capabilities, download: false, preview: false }
       if (locationId) return file.capabilities ?? {}
       return { download: true, move: canWrite, rename: canWrite, delete: canDelete }
     }
 
     function hasItemActions(file) {
+      if (file.gallerySource) return false
       const capabilities = itemCapabilities(file)
       return Boolean(DialogPanel) || entryContributions.length > 0 || file.kind === 'directory' || capabilities.download || capabilities.move || capabilities.rename || capabilities.delete
     }
@@ -1804,13 +1807,14 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     }
 
     function canCopy(file) {
+      if (file.gallerySource) return false
       if (remoteAdapter) return false
       return !locationId || (file.kind === 'file' && itemCapabilities(file).download === true &&
         Number.isSafeInteger(file.size) && file.size >= 0)
     }
 
     function acceptsTransfer(operation, target) {
-      if (remoteAdapter) return false
+      if (remoteAdapter || target?.gallerySource) return false
       if (operation.scope !== scope || !listing) return false
       const [sourceLocation, sourceParent] = JSON.parse(operation.folderKey)
       const targetId = target?.id ?? parentId ?? null
@@ -2068,7 +2072,11 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
 
     const capacity = listing?.capacity
     const query = search.trim().toLocaleLowerCase()
-    const rows = listing ? listing.rows
+    const extraFolders = !locationId && !remoteAdapter && ownerId === principal.id && parentId && parentId === virtualFolderParentId &&
+      typeof onOpenVirtualFolder === 'function' && Array.isArray(virtualFolders) ? virtualFolders.map(source => ({
+        id: 'gallery-source:' + source.id, name: source.label, kind: 'directory', gallerySource: source.id,
+      })) : []
+    const rows = listing ? [...listing.rows, ...extraFolders]
       .filter(file => (showHiddenFiles || !file.name.startsWith('.')) && file.name.toLocaleLowerCase().includes(query))
       .sort((first, second) => fileOrder(first, second, sort.by, sort.direction)) : []
 
@@ -2128,7 +2136,8 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
       canMove: file => itemCapabilities(file).move === true,
       canTrash: file => canDelete && itemCapabilities(file).delete === true,
       onOpen: file => {
-        if (file.kind === 'directory') changeFolder([...trail, file])
+        if (file.gallerySource) onOpenVirtualFolder?.(file.gallerySource)
+        else if (file.kind === 'directory') changeFolder([...trail, file])
         else openFile(file)
       },
       onPreview: DialogPanel ? file => openFile(file, 'quick') : undefined,
@@ -2137,10 +2146,12 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
       onPaste: transfer,
     })
     const selectedCount = interactions.selected.size
+    const canTrashSelected = selectedCount > 0 && rows.filter(item => interactions.selected.has(item.id))
+      .every(item => itemCapabilities(item).delete === true)
     const countLabel = (label, count) => label.replace('{count}', String(count))
 
     function trashSelection() {
-      if (!canDelete || mutation.busy || selectedCount === 0 || selectedCount > 100) return false
+      if (!canDelete || mutation.busy || !canTrashSelected || selectedCount > 100) return false
       const ids = [...interactions.selected]
       return mutation.run('trash-selection', async signal => {
         await requestPlugin('storage', `${scope}/trash`, { method: 'POST', input: { ids }, signal })
@@ -2165,6 +2176,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     function nativeDropTarget(event) {
       const id = event.target.closest('[data-file-entry]')?.dataset.fileEntry
       const folder = rows.find(entry => entry.id === id && entry.kind === 'directory')
+      if (folder?.gallerySource) return null
       return currentUploadTarget(folder)
     }
 
@@ -2237,11 +2249,13 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     function fileName(file) {
       const isFolder = file.kind === 'directory'
       const { icon, tone } = getFileIcon(file.name, file.kind)
-      const Icon = icons[icon] ?? (isFolder ? Folder : File)
+      const Icon = file.gallerySource ? icons.FolderLinked ?? Folder : icons[icon] ?? (isFolder ? Folder : File)
       const contents = <>{layout === 'grid' && remoteAdapter && file.capabilities?.thumbnail ?
         <RemoteThumbnail {...{ file, principal, Icon, tone }} adapter={remoteAdapter} cache={listing?.thumbnailCache} onStale={rejectRemoteSnapshot}
           cachedDirectory={cachedView} sourceSignal={sourceLease.current.signal} /> :
-        Icon && <Icon data-file-tone={tone} aria-hidden="true" />}<span title={file.name}>{file.name}</span></>
+        layout === 'grid' && showGalleryThumbnails && !locationId && isImage(file) && canPreviewImage(file) ?
+          <LocalGalleryThumbnail file={file} Icon={Icon} /> :
+          Icon && <Icon data-file-tone={tone} aria-hidden="true" />}<span title={file.name}>{file.name}</span></>
       const { 'aria-selected': selected, ...entryProps } = interactions.entryProps(file)
       const cut = interactions.clipboardEntry?.mode === 'move' && interactions.clipboardEntry.folderKey === folderKey &&
         interactions.clipboardEntry.entries.some(entry => entry.id === file.id)
@@ -2257,9 +2271,10 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
 
     function itemActions(file) {
       const openingEpoch = imageEpoch.current
-      const permanentFiles = canDelete ? selectedCount > 1 && interactions.selected.has(file.id)
+      const mixedSelection = selectedCount > 1 && interactions.selected.has(file.id) && !canTrashSelected
+      const permanentFiles = canDelete && (!interactions.selected.has(file.id) || selectedCount <= 1 || canTrashSelected) ? selectedCount > 1 && interactions.selected.has(file.id)
         ? rows.filter(item => interactions.selected.has(item.id)) : [file] : null
-      return <FileActions key={file.id} capabilities={itemCapabilities(file)} compact={isCompact}
+      return <FileActions key={file.id} capabilities={mixedSelection ? { ...itemCapabilities(file), delete: false } : itemCapabilities(file)} compact={isCompact}
         {...{ file, labels, mutation, chooseEditor, download, remove, interactions, showInfo }}
         sourceSignal={remoteAdapter ? sourceLease.current.signal : undefined}
         onOpenImage={isImage(file) ? (item, opener) => { if (imageEpoch.current === openingEpoch) showImage(item, opener) } : undefined}
@@ -2271,7 +2286,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
           onHomeChanged?.()
         } } : undefined}
         hostLocation={Boolean(locationId)}
-        trashSelection={canDelete && selectedCount > 1 && interactions.selected.has(file.id) ? trashSelection : undefined}
+        trashSelection={canDelete && canTrashSelected && selectedCount > 1 && interactions.selected.has(file.id) ? trashSelection : undefined}
         pinned={pinnedIds?.has(file.id)}
         menuItems={(close, group) => actionItems(entryContributions, 'entry', file, close, group)}
         scheduleBackup={!locationId && ownerId === principal.id && file.kind === 'directory' ? onScheduleBackup : undefined}
@@ -2382,6 +2397,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
             if (!event.dataTransfer.types.includes(nativeFileDrag)) return
             event.preventDefault()
             const target = nativeDropTarget(event)
+            if (!target) { event.dataTransfer.dropEffect = 'none'; setExternalTarget(null); return }
             const canDrop = (canUpload || target.parentId !== (parentId ?? null)) &&
               fileDropBridge?.current.upload?.canDrop(event, target)
             event.dataTransfer.dropEffect = canDrop || 'none'
@@ -2393,6 +2409,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
             event.preventDefault()
             setExternalTarget(null)
             const target = nativeDropTarget(event)
+            if (!target) return
             if (canUpload || target.parentId !== (parentId ?? null)) void fileDropBridge?.current.upload?.drop(event, target)
           }}
           onKeyDown={event => {
@@ -2431,7 +2448,7 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
         {(selectionMode || selectedCount > 1) && <div className="storage-file-selection" role="group"
           aria-label={labels.selectFiles}>
           <span role="status">{countLabel(labels.selectedFiles, selectedCount)}</span>
-          {canDelete && selectedCount > 0 && <BatchTrashAction {...{ labels, mutation }} count={selectedCount} onConfirm={trashSelection} iconOnly />}
+          {canDelete && canTrashSelected && <BatchTrashAction {...{ labels, mutation }} count={selectedCount} onConfirm={trashSelection} iconOnly />}
           <IconButton label={labels.clearSelection} icon={ListX} disabled={mutation.busy} onClick={() => {
             interactions.clearSelection()
             setSelectionFolder(null)
@@ -2467,7 +2484,8 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
 
   function FilePage({ location, ownerId, initialTrail, renderToolbar, onReturnHome, onFolderNavigate, onHomeChanged, compact, clipboard,
     onVisitFolder, onVisitFile, initialPreviewId, showHiddenFiles, setShowHiddenFiles, pinnedIds, onTogglePinned, fileDropBridge,
-    fileMenuContributions, onScheduleBackup, remoteAdapter, saveToFiles, specialAdapter, toolbarAction, toolbarActions }) {
+    fileMenuContributions, onScheduleBackup, remoteAdapter, saveToFiles, specialAdapter, toolbarAction, toolbarActions,
+    virtualFolderParentId, virtualFolders, onOpenVirtualFolder, showGalleryThumbnails }) {
     const [pageClipboard] = useState(createFileClipboard)
     const [pageShowHidden, setPageShowHidden] = useState(false)
     const labels = useLabels(useTranslation, overrides)
@@ -2483,7 +2501,8 @@ export function createFilePage({ React, ui, icons = {}, useSession, requestPlugi
     const initialLocationKey = JSON.stringify([principal.id, ownerId ?? principal.id, location?.id, initialTrail?.map(folder => folder.id) ?? emptyTrail])
     return <FileBrowser key={initialLocationKey}
       {...{ principal, labels, location, ownerId, initialTrail, renderToolbar, onReturnHome, onFolderNavigate, onHomeChanged, compact, onVisitFolder, onVisitFile, initialPreviewId,
-        pinnedIds, onTogglePinned, fileDropBridge, fileMenuContributions, onScheduleBackup, remoteAdapter, saveToFiles, toolbarAction, toolbarActions }}
+        pinnedIds, onTogglePinned, fileDropBridge, fileMenuContributions, onScheduleBackup, remoteAdapter, saveToFiles, toolbarAction, toolbarActions,
+        virtualFolderParentId, virtualFolders, onOpenVirtualFolder, showGalleryThumbnails }}
       showHiddenFiles={showHiddenFiles ?? pageShowHidden} setShowHiddenFiles={setShowHiddenFiles ?? setPageShowHidden}
       clipboard={clipboard ?? pageClipboard} />
   }
