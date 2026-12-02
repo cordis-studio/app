@@ -12,7 +12,7 @@ import { createStorageRuntime } from '@personal-platform/storage'
 import { createTaskRoutesPlugin } from '@personal-platform/storage/routes'
 import { createHost, httpResponse } from '../src/host.js'
 import { createDownloadsPlugin } from '../plugins/downloads/index.js'
-import { createDownloadTransport, isPublicAddress, maxDownloadBytes, normalizeDownloadOrigins, parseDownloadUrl } from '../plugins/downloads/transport.js'
+import { createDownloadTransport, isPublicAddress, normalizeDownloadOrigins, parseDownloadUrl } from '../plugins/downloads/transport.js'
 
 const source = 'https://downloads.example.org'
 const publicIp = { address: '93.184.215.14', family: 4 }
@@ -81,11 +81,18 @@ test('pins the vetted DNS result on the TLS request and refuses an address set c
   assert.equal(blocked.calls.length, 1)
 })
 
-test('rejects missing, oversized, or encoded payloads', async () => {
+test('accepts unknown and large lengths while rejecting malformed or encoded payloads', async () => {
+  for (const [headers, expected] of [[{}, undefined], [{ 'content-length': String(8 * 1024 ** 3) }, 8 * 1024 ** 3]]) {
+    const { transport } = transportFixture({ response: responseFixture(200, headers) })
+    const result = await transport(new URL(source + '/file'), new AbortController().signal)
+    assert.equal(result.size, expected)
+    result.stream.destroy()
+  }
   for (const response of [
-    responseFixture(200, {}),
-    responseFixture(200, { 'content-length': String(maxDownloadBytes + 1) }),
+    responseFixture(200, { 'content-length': '1.5' }),
+    responseFixture(200, { 'content-length': String(Number.MAX_SAFE_INTEGER + 1) }),
     responseFixture(200, { 'content-length': '6', 'content-encoding': 'gzip' }),
+    responseFixture(200, { 'content-length': '6', 'transfer-encoding': 'chunked' }),
   ]) {
     const { transport, calls } = transportFixture({ response })
     await assert.rejects(transport(new URL(source + '/file'), new AbortController().signal))
@@ -181,7 +188,7 @@ test('queues an authenticated download, commits only complete data, supports can
     assert.equal(response.status, 200)
     return (await response.json()).result.taskId
   }
-  assert.deepEqual((await (await invoke('settings')).json()).result, { allowedOrigins: [source], maxBytes: maxDownloadBytes })
+  assert.deepEqual((await (await invoke('settings')).json()).result, { allowedOrigins: [source] })
   assert.equal((await invoke('start', { url: 'https://unknown.example.org/file', name: 'file.txt' })).status, 403)
   assert.equal((await invoke('start', { url: source + '/file', name: '../escape' })).status, 400)
   assert.equal((await invoke('start', { url: source + '/file', name: 'file.txt', expectedSha256: 'z'.repeat(64) })).status, 400)

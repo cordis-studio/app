@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { projectGoogleEntry } from '../plugins/external-storage/google-drive.js'
 import { remoteDownloadHref, remoteListing, remoteTrail } from '../plugins/external-storage/remote-workspace.js'
-import { maxDownloadBytes } from '../plugins/external-storage/transfer-limits.js'
 
 test('remote listings retain identity, unknown metadata, truncation and read-only capabilities', () => {
   const source = { type: 'google-drive' }
@@ -37,44 +36,39 @@ test('WebDAV names remain location-relative and cannot expose write capabilities
   assert.deepEqual(result.capabilities, {})
 })
 
-test('Google downloads respect the byte limit without confusing preview, unknown size or native export', () => {
+test('Google downloads keep large and unknown-size files available without changing provider permissions', () => {
   const make = (size, overrides = {}) => projectGoogleEntry({ id: 'first', name: 'same.png', mimeType: 'image/png',
     size, capabilities: { canDownload: true }, ...overrides })
-  for (const size of ['0', '0'.repeat(500) + '1', String(33 * 1024 ** 2), String(maxDownloadBytes - 1), String(maxDownloadBytes)]) {
+  for (const size of ['0', '0'.repeat(500) + '1', String(33 * 1024 ** 2), String(8 * 1024 ** 3), '9007199254740992', '9'.repeat(500)]) {
     assert.equal(make(size).capabilities.download, true, `allowed size ${size}`)
   }
-  for (const size of [String(maxDownloadBytes + 1), '9007199254740992', '9'.repeat(500)]) {
-    const projected = make(size)
-    assert.equal(projected.capabilities.download, false, `known oversized length ${size.slice(0, 20)}`)
-    assert.equal(projected.capabilities.preview, false)
-  }
-  assert.equal(make('9007199254740992').size, null, 'an unrepresentable size still disables download')
+  assert.equal(make('9007199254740992').size, null, 'an unrepresentable size remains unknown')
   for (const size of [undefined, null, '', '-1', 'NaN']) assert.equal(make(size).capabilities.download, true)
-  assert.equal(make(String(33 * 1024 ** 2)).capabilities.preview, false)
+  assert.equal(make(String(33 * 1024 ** 2)).capabilities.preview, true)
   assert.equal(make('1', { capabilities: { canDownload: false } }).capabilities.download, false)
   assert.equal(make('1', { capabilities: {} }).capabilities.download, false)
   assert.equal(make('1', { mimeType: 'application/vnd.google-apps.shortcut' }).capabilities.download, false)
-  assert.equal(make(String(maxDownloadBytes + 1), { mimeType: 'application/vnd.google-apps.document' }).capabilities.download, true,
+  assert.equal(make(String(8 * 1024 ** 3), { mimeType: 'application/vnd.google-apps.document' }).capabilities.download, true,
     'the source size does not predict the exported PDF size')
   assert.equal(make(undefined, { mimeType: 'application/vnd.google-apps.document' }).capabilities.download, true)
-  const first = make(String(maxDownloadBytes + 1)), second = make('1', { id: 'second' })
+  const first = make(String(8 * 1024 ** 3)), second = make('1', { id: 'second' })
   const listing = remoteListing({ type: 'google-drive' }, '', { entries: [first, second] })
   assert.notEqual(listing.entries[0].id, listing.entries[1].id)
-  assert.deepEqual(listing.entries.map(entry => entry.capabilities.download), [false, true])
+  assert.deepEqual(listing.entries.map(entry => entry.capabilities.download), [true, true])
 })
 
-test('WebDAV capability limits do not change other source types or fabricate unknown sizes', () => {
+test('WebDAV large and unknown-size downloads preserve source permissions', () => {
   const entries = [
     { name: 'preview-limit.png', kind: 'file', size: 33 * 1024 ** 2 },
-    { name: 'at-limit.png', kind: 'file', size: maxDownloadBytes },
-    { name: 'over-limit.png', kind: 'file', size: maxDownloadBytes + 1 },
+    { name: 'large.png', kind: 'file', size: 8 * 1024 ** 3 },
+    { name: 'larger.png', kind: 'file', size: 16 * 1024 ** 3 },
     { name: 'unsafe.png', kind: 'file', size: null, capabilities: { download: false } },
     { name: 'unknown.png', kind: 'file', size: null },
     { name: 'folder', kind: 'directory', size: null },
   ]
   const result = remoteListing({ type: 'webdav' }, '', { entries })
-  assert.deepEqual(result.entries.map(entry => entry.capabilities.download), [true, true, false, false, true, false])
-  assert.equal(result.entries[0].capabilities.preview, false)
+  assert.deepEqual(result.entries.map(entry => entry.capabilities.download), [true, true, true, false, true, false])
+  assert.equal(result.entries[0].capabilities.preview, true)
   assert.deepEqual(result.capabilities, {})
   assert.equal(remoteListing({ type: 'other' }, '', { entries: [entries[2]] }).entries[0].capabilities.download, true)
 })

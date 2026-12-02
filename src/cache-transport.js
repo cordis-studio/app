@@ -1,14 +1,8 @@
-// This decision consumes transport facts supplied by the Host. Request
-// headers such as Origin and X-Forwarded-Proto are never evidence of TLS.
+import { permitsTrustedTransport } from '@cordiss/plugin-sdk/server'
+
+// Cache keys are available only on a host-attested secure transport.
 export function permitsCacheKey(trustedOrigin, trustedTransport) {
-  if (typeof trustedOrigin !== 'string' || !trustedOrigin) return false
-  try {
-    const origin = new URL(trustedOrigin)
-    if (origin.origin !== trustedOrigin || origin.username || origin.password) return false
-    if (trustedTransport === 'https') return origin.protocol === 'https:'
-    return trustedTransport === 'loopback-development' && origin.protocol === 'http:' &&
-      ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname)
-  } catch { return false }
+  return permitsTrustedTransport(trustedOrigin, trustedTransport, { allowLoopbackHttp: true })
 }
 
 export function cacheForTransport(cache, trustedOrigin, trustedTransport) {

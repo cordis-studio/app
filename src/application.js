@@ -337,7 +337,7 @@ export async function startApplication(inputConfig, options = {}) {
     disposers.push(await mountDevice(host, config.device))
     disposers.push(await host.mountPlugin('private-vault', privateVault))
     const externalStoragePlugin = externalStorage.createExternalStoragePlugin({
-      sources: config.externalStorage, state: pluginState.forPlugin('external-storage'), respond: httpResponse, origin,
+      sources: config.externalStorage, state: pluginState.forPlugin('external-storage'), respond: httpResponse, origin, googleCallbackOrigin: origin,
       getBackupDelegation: () => backupDelegation, internalEgress,
       ...(localPhoto && { localPhoto }),
       ...(sftpPolicyField && { verifySftpPolicy: sftpPolicyField.value }),

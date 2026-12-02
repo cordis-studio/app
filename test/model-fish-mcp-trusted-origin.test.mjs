@@ -100,6 +100,18 @@ test('manual completion cannot consume an automatic authorization flow', async (
   assert.equal(accepted.status, 200)
 })
 
+test('automatic completion remains bound to the origin that started the flow', async () => {
+  const f = fixture()
+  const started = await f.start('automatic', 'https://secure.example')
+  const handler = f.routes.get('POST gateway/fish-mcp/authorize/finish').handler
+  const principal = { id: 'synthetic-admin', kind: 'user', credential: { kind: 'session' }, permissions: ['plugins:develop'] }
+  const context = { principal, input: { flowId: started.flowId }, trustedTransport: 'https', reauthorize: async () => true }
+  const other = await handler({}, { ...context, trustedOrigin: 'https://other.example' })
+  assert.equal(other.status, 400); assert.equal(other.body.error, 'invalid_callback')
+  assert.deepEqual(await handler({}, { ...context, trustedOrigin: 'https://secure.example' }), { status: 'waiting' })
+  assert.equal(f.registrations.length, 1)
+})
+
 test('the public automatic callback accepts only a trusted HTTPS listener', async () => {
   const f = fixture()
   const started = await f.start('automatic', 'https://secure.example')

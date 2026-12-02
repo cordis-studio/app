@@ -8,6 +8,8 @@ export const fixed = Object.freeze([
   'src/main.js', 'src/application.js', 'src/configuration.js', 'src/host.js', 'src/host-files.js',
   'src/drivers/host-directory.js', 'src/google-egress.js', 'src/google-proxy-contract.js',
   'src/credential-plugin-factory.js',
+  'packages/plugin-sdk/server/definition.mjs', 'packages/plugin-sdk/server/runtime.mjs',
+  'packages/plugin-sdk/server/trusted-transport.mjs',
   'plugins/external-storage/server.js', 'plugins/external-storage/google-drive.js',
   'plugins/external-storage/image-proxy.js', 'plugins/external-storage/google-proxy-fetch.js',
   'plugins/external-storage/google-proxy-dns.js',

@@ -1,5 +1,7 @@
 const pluginId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
+export { permitsTrustedTransport } from './trusted-transport.mjs'
+
 export function defineServerPlugin({ id, Config, actions, setup } = {}) {
   if (typeof id !== 'string' || id.trim() !== id || !pluginId.test(id)) {
     throw new TypeError('Server plugin requires a valid plugin ID')

@@ -27,6 +27,8 @@ await stop()
 
 开发者在 `setup(ctx, config)` 里使用 `ctx.route`、`ctx.effect`、`ctx.provide`、`ctx.service`。受保护路由的权限必须同时在清单和宿主 grant 中；宿主从每次请求得到可信 principal，交给 `(request, { principal, params, input, reauthorize })` 处理器。需要长期请求或二次授权的动作使用请求绑定的 `reauthorize`。注册发生在 setup；应以 `effect` 或返回 disposer 管理定时器、事件、任务等资源。精确版本的依赖服务消失时 Cordis 暂停消费者，服务恢复后重新建立其生命周期。
 
+敏感路由和动作可声明 `requireHttps: true`；宿主只接受已证明的 HTTPS，未满足时在读取请求体和认证前返回 404。仅本机开发需要时可同时声明 `allowLoopbackHttp: true`，且宿主也必须显式启用回环安全上下文。处理器收到的 `trustedOrigin` 和 `trustedTransport` 是宿主证明结果，不能从 `Origin` 或转发头推断；SDK 的 `permitsTrustedTransport()` 可供需要进一步比较目标来源的插件使用。
+
 动作插件声明 `actions: true`，使用 `ctx.platformActions.register(name, metadata, handler)`。ID 由宿主分配为 `<plugin-id>.<name>`。处理器接收已认证的 `{ input, principal }`。只在动作可以安全进入 AI 发现/调用接口时显式设置 `exposeToAi: true`。省略该标志时 SDK 默认传 false。验证时动作宿主允许同源会话调用未开放动作，API Key 发现和调用均过滤未开放动作。动作路由发现、参数及结果校验、用户或服务身份以及 API Key scope 由宿主校验。
 
 ### 插件管理配置

@@ -5,6 +5,7 @@ import {createFishMcpAuth} from '../plugins/model-services/fish-mcp-auth.js'
 const receiveAtNas=(auth,url)=>auth.receive(url,'https://nas.example','https')
 
 const fail=(status,code)=>{throw Object.assign(new Error(code),{status,code})}
+const trustedNas={trustedOrigin:'https://nas.example',trustedTransport:'https'}
 const memory=()=>{let value={upstreams:[]};return {read:()=>structuredClone(value),update:fn=>{const next=structuredClone(value),result=fn(next);value=next;return result}}}
 const rejection=(status,code)=>error=>error.status===status&&error.code===code
 
@@ -24,12 +25,12 @@ test('Fish MCP OAuth binds PKCE, owner and callback; tokens never appear in resp
  const stored=store.read().fishMcpAuth.flows[0]
  assert.equal(JSON.stringify(stored).includes(state),false);assert.equal(JSON.stringify(stored).includes(started.flowId),false)
  assert.equal(challenge,createHash('sha256').update(stored.verifier).digest('base64url'))
- assert.deepEqual(await auth.finish({flowId:started.flowId,principalId:'admin',reauthorize:async()=>true}),{status:'waiting'})
- await assert.rejects(auth.finish({flowId:started.flowId,principalId:'other',reauthorize:async()=>true}),rejection(404,'not_found'))
+ assert.deepEqual(await auth.finish({flowId:started.flowId,principalId:'admin',reauthorize:async()=>true,...trustedNas}),{status:'waiting'})
+ await assert.rejects(auth.finish({flowId:started.flowId,principalId:'other',reauthorize:async()=>true,...trustedNas}),rejection(404,'not_found'))
  assert.throws(()=>receiveAtNas(auth,'/v1/plugins/model-services/gateway/fish-mcp/callback?state=bad&code=fixture'),rejection(400,'invalid_callback'))
  receiveAtNas(auth,'/v1/plugins/model-services/gateway/fish-mcp/callback?state='+encodeURIComponent(state)+'&code=fixture-code')
  assert.throws(()=>receiveAtNas(auth,'/v1/plugins/model-services/gateway/fish-mcp/callback?state='+encodeURIComponent(state)+'&code=fixture-code'),rejection(400,'invalid_callback'))
- const result=await auth.finish({flowId:started.flowId,principalId:'admin',reauthorize:async()=>true})
+ const result=await auth.finish({flowId:started.flowId,principalId:'admin',reauthorize:async()=>true,...trustedNas})
  assert.equal(result.status,'connected');assert.equal(result.refreshable,true);assert(!JSON.stringify(result).includes('fixture-access'))
  const root=store.read(),source=root.upstreams[0],connection=root.fishMcpAuth.connections[0]
  assert.equal(source.provider,'fish-mcp');assert.deepEqual(source.models,['fish-mcp-tts']);assert.equal(source.credential,null)
@@ -74,7 +75,7 @@ test('reauthorization after a failed refresh or restart preserves the upstream a
  const start=()=>auth.start({origin:'https://nas.example',trustedTransport:'https',mode:'automatic',principalId:'admin',reauthorize:async()=>true})
  const first=await start(),firstState=new URL(first.authorizationUrl).searchParams.get('state')
  receiveAtNas(auth,'/v1/plugins/model-services/gateway/fish-mcp/callback?state='+firstState+'&code=first')
- const connected=await auth.finish({flowId:first.flowId,principalId:'admin',reauthorize:async()=>true})
+ const connected=await auth.finish({flowId:first.flowId,principalId:'admin',reauthorize:async()=>true,...trustedNas})
  store.update(root=>{root.upstreams[0].models.push('example');root.accounts=[{allowedModels:['fish-mcp-tts']}];root.fishMcpAuth.connections[0].status='refreshing'})
  auth=createFishMcpAuth({...store,fetcher,fail,now:()=>clock})
  const old=store.read(),connectionId=old.fishMcpAuth.connections[0].id
@@ -82,7 +83,7 @@ test('reauthorization after a failed refresh or restart preserves the upstream a
  const again=await auth.start({origin:'https://nas.example',trustedTransport:'https',mode:'automatic',sourceId:connected.sourceId,principalId:'admin',reauthorize:async()=>true})
  const state=new URL(again.authorizationUrl).searchParams.get('state')
  receiveAtNas(auth,'/v1/plugins/model-services/gateway/fish-mcp/callback?state='+state+'&code=second')
- const result=await auth.finish({flowId:again.flowId,principalId:'admin',reauthorize:async()=>true})
+ const result=await auth.finish({flowId:again.flowId,principalId:'admin',reauthorize:async()=>true,...trustedNas})
  const after=store.read()
  assert.equal(result.sourceId,connected.sourceId);assert.equal(after.upstreams.length,1)
  assert.deepEqual(after.upstreams[0],old.upstreams[0]);assert.deepEqual(after.accounts,old.accounts)
@@ -93,7 +94,7 @@ test('reauthorization after a failed refresh or restart preserves the upstream a
 test('only the most recent reauthorization can replace credentials',async()=>{
  const store=memory();let count=0
  const auth=createFishMcpAuth({...store,fail,fetcher:async(url)=>url.endsWith('/oauth/register')?Response.json({client_id:'client-'+(++count)}):Response.json({access_token:'access',token_type:'Bearer',expires_in:3600})})
- const options={origin:'https://nas.example',trustedTransport:'https',mode:'automatic',principalId:'admin',reauthorize:async()=>true}
+ const options={origin:'https://nas.example',trustedOrigin:'https://nas.example',trustedTransport:'https',mode:'automatic',principalId:'admin',reauthorize:async()=>true}
  async function receive(started){const state=new URL(started.authorizationUrl).searchParams.get('state');receiveAtNas(auth,'/v1/plugins/model-services/gateway/fish-mcp/callback?state='+state+'&code=ok')}
  const first=await auth.start(options);await receive(first)
  const source=await auth.finish({flowId:first.flowId,...options})
@@ -109,7 +110,7 @@ test('provider denial is handled without exchanging a code or exposing error det
   if(url.endsWith('/oauth/register'))return Response.json({client_id:'fixture-client'})
   tokenCalls++;throw Error('must not exchange')
  }})
- const options={origin:'https://nas.example',trustedTransport:'https',mode:'automatic',principalId:'admin',reauthorize:async()=>true}
+ const options={origin:'https://nas.example',trustedOrigin:'https://nas.example',trustedTransport:'https',mode:'automatic',principalId:'admin',reauthorize:async()=>true}
  const flow=await auth.start(options),state=new URL(flow.authorizationUrl).searchParams.get('state')
  receiveAtNas(auth,'/v1/plugins/model-services/gateway/fish-mcp/callback?state='+state+'&error=access_denied&error_description=private-detail')
  const result=await auth.finish({flowId:flow.flowId,...options})
@@ -128,7 +129,7 @@ test('an aborted token exchange stays uncertain and is not repeated',async()=>{
     options.signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true})
   })
  }})
- const options={origin:'https://nas.example',trustedTransport:'https',mode:'automatic',principalId:'admin',reauthorize:async()=>true}
+ const options={origin:'https://nas.example',trustedOrigin:'https://nas.example',trustedTransport:'https',mode:'automatic',principalId:'admin',reauthorize:async()=>true}
  const flow=await auth.start(options),state=new URL(flow.authorizationUrl).searchParams.get('state')
  receiveAtNas(auth,'/v1/plugins/model-services/gateway/fish-mcp/callback?state='+state+'&code=fixture')
  const controller=new AbortController()

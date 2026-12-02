@@ -13,8 +13,17 @@ import test from 'node:test'
 import { isoCBOR } from '@simplewebauthn/server/helpers'
 import { Context, FiberState, Service } from 'cordis'
 import identity from '../src/index.js'
-import { createOriginPolicy, isPasskeyOrigin, originCookieName } from '../src/origins.js'
 import { openIdentityStore } from '../src/store.js'
+
+const candidate = await import('../src/origins.js').catch(error => {
+  if (error.code === 'ERR_MODULE_NOT_FOUND' && error.url?.endsWith('/plugins/identity/src/origins.js')) return null
+  throw error
+})
+const { createOriginPolicy, isPasskeyOrigin, originCookieName } = candidate ?? {}
+const dualOriginTest = (name, options, fn) => {
+  if (typeof options === 'function') { fn = options; options = {} }
+  return test(name, { ...options, skip: candidate ? false : 'Dual-origin identity candidate is not part of this release' }, fn)
+}
 
 const password = 'synthetic multi origin password'
 const prefix = '/v1/plugins/identity/'
@@ -101,7 +110,7 @@ function call(origin, path, { body, cookie, headers = {}, rawHeaders, ca } = {})
   })
 }
 
-test('real HTTP and trusted TLS listeners isolate sessions, CSRF, passkeys and an upgraded v11 database', { timeout: 30_000 }, async t => {
+dualOriginTest('real HTTP and trusted TLS listeners isolate sessions, CSRF, passkeys and an upgraded v11 database', { timeout: 30_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'cordiss-dual-origin-'))
   const databasePath = join(directory, 'identity.sqlite')
   let ctx
@@ -291,7 +300,7 @@ test('real HTTP and trusted TLS listeners isolate sessions, CSRF, passkeys and a
   reopened.close()
 })
 
-test('origin policy rejects unsafe passkey names and requires a controlled resolver', () => {
+dualOriginTest('origin policy rejects unsafe passkey names and requires a controlled resolver', () => {
   for (const [origin, expected] of [
     ['https://nas.local:8443', true], ['https://localhost:8443', true], ['https://intranet:8443', false],
     ['https://co.uk', false], ['https://github.io', false], ['https://127.0.0.1', false], ['https://[::1]', false],

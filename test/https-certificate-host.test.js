@@ -7,8 +7,15 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { startApplication } from '../src/application.js'
 import { readConfiguration } from '../src/configuration.js'
-import { createPublicCertificate, installPublicCertificateRoutes, protectedConfigurationMatches } from '../src/https-certificate.js'
 import { createHost, httpResponse } from '../src/host.js'
+
+const candidate = await import('../src/https-certificate.js').catch(error => {
+  if (error.code === 'ERR_MODULE_NOT_FOUND' && error.url?.endsWith('/src/https-certificate.js')) return null
+  throw error
+})
+const { createPublicCertificate, installPublicCertificateRoutes, protectedConfigurationMatches } = candidate ?? {}
+const certificateTest = (name, options, fn) => test(name,
+  { ...options, skip: candidate ? false : 'Public CA distribution candidate is not part of this release' }, fn)
 
 const infoPath = '/v1/system/https-certificate/info'
 const certPath = '/v1/system/https-certificate'
@@ -59,7 +66,7 @@ function call(listener, origin, path, { method = 'GET', headers = {}, rawHeaders
   })
 }
 
-test('valid CA metadata and DER are delivered by the real dual-socket application before login', { timeout: 30_000 }, async t => {
+certificateTest('valid CA metadata and DER are delivered by the real dual-socket application before login', { timeout: 30_000 }, async t => {
   const f = await fixture(t)
   if (f.groups.length < 2) return t.skip('Two supplementary groups are required')
   await socketDirectories(f)
@@ -120,7 +127,7 @@ test('valid CA metadata and DER are delivered by the real dual-socket applicatio
   assert.equal((await call(f.listeners[0], origins[0], certPath)).status, 503)
 })
 
-test('only one pinned current self-signed CA in a protected PEM file is accepted', { timeout: 30_000 }, async t => {
+certificateTest('only one pinned current self-signed CA in a protected PEM file is accepted', { timeout: 30_000 }, async t => {
   const f = await fixture(t)
   const root = (config = f.config, now) => createPublicCertificate(config, f.listeners, now === undefined ? undefined : { now: () => now })
   assert.equal((await root(undefined)).status, 200)
@@ -172,7 +179,7 @@ test('only one pinned current self-signed CA in a protected PEM file is accepted
   await assert.rejects(running.read(), /unavailable/) // invalidation is latched until restart
 })
 
-test('bad or absent certificate configuration fails closed without breaking other Host routes', { timeout: 30_000 }, async t => {
+certificateTest('bad or absent certificate configuration fails closed without breaking other Host routes', { timeout: 30_000 }, async t => {
   const f = await fixture(t)
   if (f.groups.length < 2) return t.skip('Two supplementary groups are required')
   await socketDirectories(f)
@@ -203,7 +210,7 @@ test('bad or absent certificate configuration fails closed without breaking othe
   await run(unsafeConfig.httpsCertificate, 503)
 })
 
-test('bad certificate configuration leaves the real application and sign-in options usable', { timeout: 30_000 }, async t => {
+certificateTest('bad certificate configuration leaves the real application and sign-in options usable', { timeout: 30_000 }, async t => {
   const f = await fixture(t)
   if (f.groups.length < 2) return t.skip('Two supplementary groups are required')
   await socketDirectories(f)
@@ -223,4 +230,27 @@ test('bad certificate configuration leaves the real application and sign-in opti
     assert.equal(loginOptions.status, 200)
     assert.equal(JSON.parse(loginOptions.body).origin, origin)
   }
+})
+
+test('unsupported public CA configuration is rejected instead of silently ignored', async t => {
+  if (candidate) return t.skip('Public CA distribution is available')
+  const directory = await mkdtemp(join(await realpath('/tmp'), 'cordiss-no-ca-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const configFile = join(directory, 'server.json')
+  await writeFile(configFile, JSON.stringify({ dataDirectory: join(directory, 'data'), httpsCertificate: {
+    certificatePath: join(directory, 'ca.pem'), expectedSha256: '0'.repeat(64), httpsUrl: 'https://fixture.example',
+  } }))
+  await assert.rejects(readConfiguration({ CORDISS_SERVER_CONFIG: configFile }), /Invalid CordisS configuration/)
+})
+
+test('unavailable public CA endpoints do not expose arbitrary files', async t => {
+  if (candidate) return t.skip('Public CA distribution is available')
+  const host = await createHost()
+  t.after(() => host.close())
+  const address = await host.listen(0)
+  const origin = `http://127.0.0.1:${address.port}`
+  for (const path of [infoPath, certPath, certPath + '?path=/etc/passwd']) {
+    assert.equal((await fetch(origin + path)).status, 404)
+  }
+  assert.equal((await fetch(origin + '/v1/status')).status, 200)
 })

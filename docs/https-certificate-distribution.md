@@ -1,5 +1,7 @@
 # HTTPS 公共 CA 分发
 
+> 本页记录尚未合入当前 NAS 版本的候选方案。当前版本不支持 `httpsCertificate` 配置或下述证书下载接口；请勿按本页示例修改线上配置。
+
 只有在已配置的可信 HTTPS Unix listener 对外提供 HTTPS 时，才应启用证书分发。启动配置可以增加：
 
 ```json

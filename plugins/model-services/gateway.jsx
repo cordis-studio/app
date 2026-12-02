@@ -1363,9 +1363,8 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
     </Dialog>
   }
 
-  function FishMcpDialog({ source, onClose, onConnected, t }) {
-    const local = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
-    const canAuto = window.location.protocol === 'https:' || local
+  function FishMcpDialog({ source, onClose, onConnected, automaticAvailable, t }) {
+    const canAuto = automaticAvailable === true
     const [mode, setMode] = useState(canAuto ? 'automatic' : 'manual')
     const [session, setSession] = useState(null)
     const [status, setStatus] = useState('')
@@ -1390,7 +1389,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
       if (pending) return
       setPending(true); setStatus('')
       try {
-        const value = await request('gateway/fish-mcp/authorize/start', {
+        const value = await request('gateway/fish-mcp/authorize/' + (mode === 'manual' ? 'manual' : 'start'), {
           method: 'POST', body: { mode, ...(source && { sourceId: source.id }) },
         })
         setSession(value); setStatus('wait')
@@ -1401,7 +1400,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
       if (pending || !session || !callback.trim()) return
       setPending(true)
       try {
-        const result = await request('gateway/fish-mcp/authorize/finish', {
+        const result = await request('gateway/fish-mcp/authorize/finish-manual', {
           method: 'POST', body: { flowId: session.flowId, callbackUrl: callback.trim() },
         })
         setCallback('')
@@ -2213,7 +2212,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
           </TabsContent>)}
       </Tabs></> : <Empty icon={Server} title={t('gatewayNoMatches')} detail=""><Button asChild variant="ghost"><a href={detailUrl(null)} onClick={event => navigateDetail(event, null)}>{t('gatewayBackUpstreams')}</a></Button></Empty>)}
       {connecting && <SubscriptionDialog source={connecting} onClose={() => setConnecting(null)} t={t} />}
-      {fishConnecting && <FishMcpDialog source={fishConnecting.id ? fishConnecting : null} onClose={() => setFishConnecting(null)} onConnected={changed} t={t} />}
+      {fishConnecting && <FishMcpDialog source={fishConnecting.id ? fishConnecting : null} automaticAvailable={overview.state.value?.fishMcpAutomaticAvailable} onClose={() => setFishConnecting(null)} onConnected={changed} t={t} />}
     </div>
     return <div className="gateway-page gateway-resource-page">
       <PageToolbar className="gateway-toolbar"><SearchBox label={t('gatewaySearchUpstreams')} value={query} onChange={setQuery} />
@@ -2263,7 +2262,7 @@ export function createGatewayPages({ React, ui, icons, useTranslation, useRevali
           </GatewayRow>})}</ul>}
       </>}
       {connecting && <SubscriptionDialog source={connecting} onClose={() => setConnecting(null)} t={t} />}
-      {fishConnecting && <FishMcpDialog source={fishConnecting.id ? fishConnecting : null} onClose={() => setFishConnecting(null)} onConnected={changed} t={t} />}
+      {fishConnecting && <FishMcpDialog source={fishConnecting.id ? fishConnecting : null} automaticAvailable={overview.state.value?.fishMcpAutomaticAvailable} onClose={() => setFishConnecting(null)} onConnected={changed} t={t} />}
     </div>
   }
 

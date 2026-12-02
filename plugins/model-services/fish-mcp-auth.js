@@ -1,4 +1,5 @@
 import {createHash,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto'
+import {permitsTrustedTransport} from '@cordiss/plugin-sdk/server'
 
 const ISSUER='https://api.fish.audio'
 const RESOURCE=ISSUER+'/mcp'
@@ -17,9 +18,10 @@ function authState(root){
   return root.fishMcpAuth
 }
 function cleanFlows(root,now){const state=authState(root);state.flows=state.flows.filter(flow=>flow.expiresAt>now)}
-function callbackAddress(origin,mode,fail){
+function callbackAddress(origin,mode,transport,fail){
   if(mode==='manual')return MANUAL_REDIRECT
   if(mode!=='automatic')fail(400,'invalid_input')
+  if(!permitsTrustedTransport(origin,transport,{allowLoopbackHttp:true}))fail(400,'invalid_origin')
   let url
   try{url=new URL(origin)}catch{fail(400,'invalid_origin')}
   const loopback=url.hostname==='localhost'||url.hostname==='127.0.0.1'||url.hostname==='[::1]'
@@ -69,8 +71,8 @@ function callbackParts(value,redirect,fail){
 
 export function createFishMcpAuth({read,update,fetcher=fetch,probe,fail,now=Date.now}){
   const refreshing=new Map()
-  async function start({origin,mode,principalId,reauthorize,signal,sourceId}){
-    const redirect=callbackAddress(origin,mode,fail)
+  async function start({origin,mode,trustedTransport,principalId,reauthorize,signal,sourceId}){
+    const redirect=callbackAddress(origin,mode,trustedTransport,fail)
     const existing=read(),existingAuth=authState(existing),current=now()
     const prior=sourceId===undefined?null:existing.upstreams.find(item=>item.id===sourceId&&item.provider==='fish-mcp')
     const priorConnection=prior&&existingAuth.connections.find(item=>item.id===prior.fishMcpConnectionId)
@@ -103,28 +105,32 @@ export function createFishMcpAuth({read,update,fetcher=fetch,probe,fail,now=Date
       scope:'mcp',state,code_challenge:challenge,code_challenge_method:'S256',resource:RESOURCE}))url.searchParams.set(name,value)
     return {flowId:handle,authorizationUrl:url.href,mode,redirectUri:redirect}
   }
-  function receive(callbackUrl){
+  function receive(callbackUrl,trustedOrigin,trustedTransport){
+    if(!permitsTrustedTransport(trustedOrigin,trustedTransport,{allowLoopbackHttp:true}))fail(400,'invalid_callback')
     if(typeof callbackUrl!=='string'||callbackUrl.length>4096)fail(400,'invalid_callback')
     const url=new URL(callbackUrl,'http://127.0.0.1')
     if(url.pathname!==CALLBACK)fail(400,'invalid_callback')
     const parts=callbackParts(url.href,'http://127.0.0.1'+CALLBACK,fail)
     update(root=>{cleanFlows(root,now());const flow=authState(root).flows.find(item=>safeEqual(item.stateHash,digest(parts.state)))
-      if(!flow||flow.status!=='waiting')fail(400,'invalid_callback')
+      if(!flow||flow.status!=='waiting'||flow.redirect!==trustedOrigin+CALLBACK)fail(400,'invalid_callback')
       if(parts.denied)flow.status='denied'
       else{flow.code=parts.code;flow.status='received'}})
     return {ok:true}
   }
-  async function finish({flowId,callbackUrl,principalId,reauthorize,signal}){
+  async function finish({flowId,callbackUrl,principalId,reauthorize,signal,trustedOrigin,trustedTransport}){
     if(!/^[A-Za-z0-9_-]{43}$/.test(flowId??'')||callbackUrl!==undefined&&(typeof callbackUrl!=='string'||callbackUrl.length>4096))fail(400,'invalid_input')
     let claimed
     update(root=>{
       cleanFlows(root,now());const data=authState(root)
       const flow=data.flows.find(item=>safeEqual(item.handleHash,digest(flowId))&&item.ownerId===principalId)
       if(!flow)fail(404,'not_found')
+      if(flow.redirect!==MANUAL_REDIRECT&&(!permitsTrustedTransport(trustedOrigin,trustedTransport,{allowLoopbackHttp:true})||
+        flow.redirect!==trustedOrigin+CALLBACK))fail(400,'invalid_callback')
       if(flow.status==='completed'){claimed={done:true,sourceId:flow.sourceId};return}
       if(flow.status==='denied'){claimed={denied:true};return}
       if(flow.status==='exchanging'||flow.status==='uncertain')fail(409,'oauth_outcome_uncertain')
-      if(callbackUrl!==undefined){const parts=callbackParts(callbackUrl,flow.redirect,fail)
+      if(callbackUrl!==undefined){if(flow.redirect!==MANUAL_REDIRECT)fail(400,'invalid_callback')
+        const parts=callbackParts(callbackUrl,flow.redirect,fail)
         if(!safeEqual(flow.stateHash,digest(parts.state))||flow.status!=='waiting')fail(400,'invalid_callback')
         if(parts.denied){flow.status='denied';claimed={denied:true};return}
         flow.code=parts.code;flow.status='received'}

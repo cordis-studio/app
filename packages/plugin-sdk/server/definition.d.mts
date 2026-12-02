@@ -1,13 +1,15 @@
 import type { IncomingMessage } from 'node:http'
 import type { Component } from 'cordis'
 
+export function permitsTrustedTransport(origin: unknown, transport: unknown, options?: { allowLoopbackHttp?: boolean }): boolean
+
 export type ServerDisposer = () => void | Promise<void>
 export type RouteAccess = { public: true; permission?: never; bearer?: true; apiKeyHeader?: true; googleApiKeyHeader?: true } |
   { public?: false; permission: string; bearer?: never; apiKeyHeader?: never; googleApiKeyHeader?: never }
 export type RouteOptions = RouteAccess & (
   { method?: 'GET' | 'HEAD'; body?: never } |
   { method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'; body?: 'json' }
-) & { maxBodyBytes?: number }
+) & { maxBodyBytes?: number; requireHttps?: boolean; allowLoopbackHttp?: boolean }
 
 export interface RequestPrincipal {
   readonly id: string
@@ -22,6 +24,8 @@ export interface RouteRequestContext {
   readonly input: unknown
   readonly reauthorize: (() => Promise<boolean>) | undefined
   readonly signal: AbortSignal
+  readonly trustedOrigin: string | null
+  readonly trustedTransport: 'https' | 'loopback-development' | null
   readonly auditCredential?: (type: PluginCredentialType, id: string, operation: string) => boolean
 }
 
@@ -189,6 +193,8 @@ export type ActionSchema = Readonly<Record<string, unknown>> & { readonly type: 
 export interface ActionRegistration {
   readonly exposeToAi?: boolean
   readonly verification?: boolean
+  readonly requireHttps?: boolean
+  readonly allowLoopbackHttp?: boolean
   readonly permission: string
   readonly title: string
   readonly description: string
@@ -205,6 +211,8 @@ export interface PlatformActions {
       readonly input: Input
       readonly principal: ActionPrincipal
       readonly reauthorize?: () => Promise<boolean>
+      readonly trustedOrigin: string | null
+      readonly trustedTransport: 'https' | 'loopback-development' | null
     }) => unknown,
   ): void
 }

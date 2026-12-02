@@ -7,7 +7,7 @@ import { text } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import identityPlugin, { openIdentityStore } from '@personal-platform/identity-plugin'
-import { originCookieName } from '../../../plugins/identity/src/origins.js'
+import { sessionCookieName } from '../../../plugins/identity/src/http.js'
 import { createHost, httpResponse } from '../../../src/host.js'
 import { createStorageRoutesPlugin } from '../src/routes.js'
 import { createStorageService } from '../src/storage.js'
@@ -315,21 +315,20 @@ test('real identity provider commits synchronously and honors a later permission
   t.after(() => host.close())
   const address = await host.listen(0)
   const origin = `http://${address.address}:${address.port}`
-  const session = await manager.login({ username: 'transfer-test', password, sessionOrigin: origin })
+  const session = await manager.login({ username: 'transfer-test', password })
   const userScope = 'user:' + account.id
   const first = await service.write(session.principal, userScope, upload('first.txt'))
   const secondFile = await service.write(session.principal, userScope, upload('second.txt'))
 
   let lockedSession
-  await host.mountPlugin('identity', identityPlugin, { databasePath, origin, origins: [origin],
-    resolveRequestOrigin: host.resolveRequestOrigin, respond: httpResponse,
+  await host.mountPlugin('identity', identityPlugin, { databasePath, origin, respond: httpResponse,
     onLockedSession: guard => { lockedSession = guard } })
   await host.mountPlugin('storage', createStorageRoutesPlugin({ storage: service, origin, respond: httpResponse,
     verifyPrincipal: principal => host.context.get('platformRefreshPrincipal', false)?.(principal) ?? null,
     acquireLockedSession: principal => lockedSession(principal) }))
   const path = id => `${origin}/v1/plugins/storage/user/${account.id}/entries/${id}`
   const post = (url, body) => fetch(url, { method: 'POST', body: JSON.stringify(body), headers: {
-    Origin: origin, Cookie: originCookieName(origin, 'session') + '=' + session.token, 'Content-Type': 'application/json',
+    Origin: origin, Cookie: sessionCookieName(origin) + '=' + session.token, 'Content-Type': 'application/json',
   } })
   const prepare = async id => {
     const result = await post(path(id) + '/transfer-snapshot', { requiredPermissions: [required] })

@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { createProxyCredentialAdapter } from './proxy-credentials.js'
+import { permitsTrustedTransport } from '@cordiss/plugin-sdk/server'
 import {
   fetchSourceBody, maxSourceBytes, normalizeSourceUrl, parseProxySource, proxyError, readPrivateProfile, safeProxyText,
 } from './proxy-source.js'
@@ -826,9 +827,11 @@ export async function registerProxySubscriptions(ctx, {
     manage: ({ principal, credential }) => issueSubscriptionLink(principal, credential.id),
   })
 
-  ctx.route('subscription/:token', { method: 'GET', public: true }, (_request, { params, auditCredential }) => {
+  ctx.route('subscription/:token', { method: 'GET', public: true, requireHttps: true, allowLoopbackHttp: true },
+    (_request, { params, auditCredential, trustedOrigin, trustedTransport }) => {
     const startedAt = Date.now()
-    if (lifetime.signal.aborted) return ctx.respond(404)
+    if (lifetime.signal.aborted || trustedOrigin !== origin ||
+        !permitsTrustedTransport(trustedOrigin, trustedTransport, { allowLoopbackHttp: true })) return ctx.respond(404)
     const match = readCredential(adapter => adapter.resolveLink(params.token))
     const requestAudit = match && auditCredential?.('proxy-subscription', match.id, 'download') === true
     const grant = match && activeGrants.get(match.id)

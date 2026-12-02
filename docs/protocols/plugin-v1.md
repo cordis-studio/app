@@ -58,6 +58,8 @@ ctx.platformActions.register('count', {
 
 ## 身份来源绑定
 
+> 本节的多来源、双监听器和身份 schema v12 是尚未合入当前 NAS 版本的候选契约。当前版本使用单一 Host 入口及受信 HTTPS 代理证明，身份 schema 为 v11；以下配置字段和会话隔离行为不能用于描述现网。
+
 身份插件的多来源配置由宿主提供 `origins`（完整的 canonical origin 数组）和同步的 `resolveRequestOrigin(request)`。宿主按实际 listener 或隔离的可信代理通道确定外部传输，再核验唯一的 Host 和端口，将精确 origin 绑定到原始请求及其受限插件请求视图；不能由调用方的 `Origin`、`Forwarded` 或 `X-Forwarded-*` 声明传输安全性。未经允许、无法证明传输或请求不一致时返回 `null` 并拒绝。宿主为插件路由 handler 的第二个参数注入只读 `trustedOrigin`，身份路由同时核对此值与请求视图的 resolver；未提供或不匹配时拒绝。反向代理终止 TLS 时，后端必须有不可绕过或伪造的隔离入口，宿主和代理共同保证绑定关系。
 
 `passkeyOrigins` 必须是已配置来源中由宿主明确允许的 HTTPS 主机名子集；身份插件另检查 IP、有效域名和公共后缀，并按完整 origin 隔离挑战、按 RP ID 隔离公钥。它不推断客户端是否信任证书：证书和可信 TLS 终止由部署保证，浏览器仍需验证证书并满足安全上下文。HTTP（包括 localhost）和 HTTPS IP 的 Passkey 一律不可用。`oidcOrigins` 是明确准备对应提供商回调的来源子集，多来源配置默认为空；未选中的来源不显示提供商且不接受 SSO 启动。每个选中来源必须单独配置和验证提供商接受的精确回调。

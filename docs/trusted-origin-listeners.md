@@ -1,5 +1,7 @@
 # 请求来源与受控监听器
 
+> 本页记录尚未合入当前 NAS 版本的双 Unix socket 候选方案。当前版本使用单一 Host 入口和受信 HTTPS 代理证明，不支持本页的 `trustedListeners`、`loopbackOrigins`、`passkeyOrigins` 或 `oidcOrigins` 配置；不要照此示例配置线上服务。
+
 一个 Host 使用同一个数据根和两套权限隔离的 Unix socket。以下只是合成示例，实际 IP、端口、网关 UID/GID、授权域名与部署目录由运维在隔离验证后明确配置：
 
 ```json

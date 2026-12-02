@@ -84,7 +84,10 @@ test('upgrading an existing installation grants the capability only to one exist
   store.close()
   const legacy = new DatabaseSync(databasePath)
   restoreLegacyPlatformKeys(legacy)
-  legacy.exec('ALTER TABLE sessions DROP COLUMN origin; PRAGMA user_version = 9')
+  if (legacy.prepare('PRAGMA table_info(sessions)').all().some(column => column.name === 'origin')) {
+    legacy.exec('ALTER TABLE sessions DROP COLUMN origin')
+  }
+  legacy.exec('PRAGMA user_version = 9')
   legacy.close()
   store = openIdentityStore({ databasePath })
   try {

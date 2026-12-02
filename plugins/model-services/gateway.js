@@ -8,6 +8,7 @@ import { fishAudioModels } from './speech-providers.js'
 import { configuredFor, discoverProviderModels, officialSource, pixaiImageType, pixaiVersion } from './provider-discovery.js'
 import { pixaiReferenceVideoModels } from './pixai.js'
 import { createFishMcpAuth } from './fish-mcp-auth.js'
+import { permitsTrustedTransport } from '@cordiss/plugin-sdk/server'
 import { probeFishMcp, routeFishMcpFetch } from './fish-mcp-egress.js'
 import { providerBrand } from './provider-brand.js'
 import { readProviderBalance } from './provider-balance.js'
@@ -674,9 +675,10 @@ export function registerModelGateway(ctx, { fetcher = fetch, fishMcpFetcher, isA
       reservedTokens: root?.keys.reduce((sum, key) => sum + key.reservedTokens, 0) ?? 0 },
     }
   }
-  route('gateway/overview', { permission }, withErrors((_request, { principal }) => {
+  route('gateway/overview', { permission }, withErrors((_request, { principal, trustedOrigin, trustedTransport }) => {
     const canManage = manager(principal)
-    if (!available || canManage) return overview(available ? read() : null, canManage)
+    const fishMcpAutomaticAvailable = permitsTrustedTransport(trustedOrigin, trustedTransport, { allowLoopbackHttp: true })
+    if (!available || canManage) return { ...overview(available ? read() : null, canManage), fishMcpAutomaticAvailable }
     const root = read()
     const account = principal?.kind === 'user' && principal.credential?.kind === 'session'
       ? effectiveAccount(root, principal.id) : null
@@ -685,7 +687,7 @@ export function registerModelGateway(ctx, { fetcher = fetch, fishMcpFetcher, isA
         promptTokens: 0, completionTokens: 0, totalTokens: ledger(account).usedTokens,
         requests: root.records.filter(row => row.ownerId === principal.id).length,
       } } : null
-    return { ...overview(own, false), account: account ? accountView(root, account) : null }
+    return { ...overview(own, false), fishMcpAutomaticAvailable, account: account ? accountView(root, account) : null }
   }))
   if (!available) return
 
@@ -698,15 +700,25 @@ export function registerModelGateway(ctx, { fetcher = fetch, fishMcpFetcher, isA
     credentials: { group: id => ctx.credentials.group(id) }, maxRequestBytes })
   const fishMcpAuth = createFishMcpAuth({ read, update, fetcher, fail,
     ...(fishMcpFetcher && { probe: signal => probeFishMcp(fishMcpFetcher, signal) }) })
-  route('gateway/fish-mcp/authorize/start', { permission, method: 'POST', body: 'json' }, mutation(async (request, context) => {
+  const startFish = mode => mutation(async (_request, context) => {
     validateFields(context.input, ['mode', 'sourceId'])
-    return fishMcpAuth.start({ origin: request.headers.origin, mode: context.input.mode, principalId: context.principal.id,
-      reauthorize: context.reauthorize, signal: context.signal, sourceId: context.input.sourceId })
-  }))
-  route('gateway/fish-mcp/authorize/finish', { permission, method: 'POST', body: 'json' }, mutation(async (_request, context) => {
+    // Older HTTPS clients used the automatic endpoint for manual flows too.
+    const selectedMode = mode === 'automatic' && context.input.mode === 'manual' ? 'manual' : mode
+    if(context.input.mode!==selectedMode)fail(400,'invalid_input')
+    return fishMcpAuth.start({ origin: context.trustedOrigin, trustedTransport: context.trustedTransport, mode: selectedMode,
+      principalId: context.principal.id, reauthorize: context.reauthorize, signal: context.signal, sourceId: context.input.sourceId })
+  })
+  route('gateway/fish-mcp/authorize/start', { permission, method: 'POST', body: 'json', requireHttps: true, allowLoopbackHttp: true }, startFish('automatic'))
+  route('gateway/fish-mcp/authorize/manual', { permission, method: 'POST', body: 'json' }, startFish('manual'))
+  const finishFish = manual => mutation(async (_request, context) => {
     validateFields(context.input, ['flowId', 'callbackUrl'])
-    return fishMcpAuth.finish({ ...context.input, principalId: context.principal.id, reauthorize: context.reauthorize, signal: context.signal })
-  }))
+    if(manual && context.input.callbackUrl===undefined)fail(400,'invalid_callback')
+    if(!manual&&!permitsTrustedTransport(context.trustedOrigin,context.trustedTransport,{allowLoopbackHttp:true}))fail(400,'invalid_callback')
+    return fishMcpAuth.finish({ ...context.input, principalId: context.principal.id, reauthorize: context.reauthorize, signal: context.signal,
+      trustedOrigin: context.trustedOrigin, trustedTransport: context.trustedTransport })
+  })
+  route('gateway/fish-mcp/authorize/finish', { permission, method: 'POST', body: 'json', requireHttps: true, allowLoopbackHttp: true }, finishFish(false))
+  route('gateway/fish-mcp/authorize/finish-manual', { permission, method: 'POST', body: 'json' }, finishFish(true))
   route('gateway/fish-mcp/:id/disconnect', { permission, method: 'POST', body: 'json' }, mutation((_request, context) => {
     validateFields(context.input, [])
     return update(root => {
@@ -718,9 +730,9 @@ export function registerModelGateway(ctx, { fetcher = fetch, fishMcpFetcher, isA
       return { ok: true }
     })
   }))
-  route('gateway/fish-mcp/callback', { public: true }, async request => {
+  route('gateway/fish-mcp/callback', { public: true, requireHttps: true, allowLoopbackHttp: true }, async (request, { trustedOrigin, trustedTransport } = {}) => {
     try {
-      fishMcpAuth.receive(request.url)
+      fishMcpAuth.receive(request.url, trustedOrigin, trustedTransport)
       const html = '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><script>history.replaceState(null,"",location.pathname)</script><p>已返回 CordisS，请回到原页面。</p>'
       return send(200, Buffer.from(html), { 'content-type': 'text/html; charset=utf-8' })
     } catch { return send(400, { error: 'invalid_callback' }) }

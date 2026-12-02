@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { openIdentityStore } from '@personal-platform/identity-plugin'
-import { originCookieName } from '../../../plugins/identity/src/origins.js'
+import { sessionCookieName } from '../../../plugins/identity/src/http.js'
 
 const workerFile = new URL('./fixtures/transfer-process.mjs', import.meta.url)
 const permissions = ['storage:access', 'storage:read', 'storage:write', 'storage:delete',
@@ -93,11 +93,11 @@ async function setup(t) {
       boundPort = Number(new URL(boundOrigin).port)
       const current = openIdentityStore({ databasePath })
       try {
-        Object.assign(first, await current.login({ username: 'transfer-admin', password, sessionOrigin: boundOrigin }))
-        Object.assign(second, await current.login({ username: 'transfer-admin', password, sessionOrigin: boundOrigin }))
-        Object.assign(bob, await current.login({ username: 'transfer-bob', password, sessionOrigin: boundOrigin }))
+        Object.assign(first, await current.login({ username: 'transfer-admin', password }))
+        Object.assign(second, await current.login({ username: 'transfer-admin', password }))
+        Object.assign(bob, await current.login({ username: 'transfer-bob', password }))
       } finally { current.close() }
-    } else assert.equal(ready.origin, boundOrigin, 'Restarted host keeps the original session origin')
+    } else assert.equal(ready.origin, boundOrigin, 'Restarted host keeps the original endpoint')
     return { ...worker, ...ready }
   }
   function writer(options = {}) { return start({ role: 'writer', groupId: group.id, ...options }) }
@@ -107,7 +107,7 @@ async function setup(t) {
   return { directory, databasePath, account, first, second, bob, key, group, host, writer, identityWriter }
 }
 
-function sessionCookie(origin, token) { return originCookieName(origin, 'session') + '=' + token }
+function sessionCookie(origin, token) { return sessionCookieName(origin) + '=' + token }
 
 function request(host, account, token, id, suffix, body) {
   return fetch(`${host.origin}/v1/plugins/storage/user/${account.id}/entries/${id}/${suffix}`, {

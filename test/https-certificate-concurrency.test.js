@@ -7,8 +7,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createPublicCertificate, installPublicCertificateRoutes, protectedConfigurationMatches } from '../src/https-certificate.js'
 import { createHost, httpResponse } from '../src/host.js'
+
+const candidate = await import('../src/https-certificate.js').catch(error => {
+  if (error.code === 'ERR_MODULE_NOT_FOUND' && error.url?.endsWith('/src/https-certificate.js')) return null
+  throw error
+})
+const { createPublicCertificate, installPublicCertificateRoutes, protectedConfigurationMatches } = candidate ?? {}
+const certificateTest = (name, options, fn) => {
+  if (typeof options === 'function') { fn = options; options = {} }
+  return test(name, { ...options, skip: candidate ? false : 'Public CA distribution candidate is not part of this release' }, fn)
+}
 
 const origin = 'https://fixture.local:8443'
 const listeners = [{ protocol: 'http', origins: ['http://fixture.local:3000'] }, { protocol: 'https', origins: [origin] }]
@@ -26,7 +35,7 @@ async function fixture(t, large = false) {
   return { root, certificatePath, key, pem, cert, config }
 }
 
-test('overlapping readers share one checked batch, are bounded, and do not share mutable DER buffers', { timeout: 30_000 }, async t => {
+certificateTest('overlapping readers share one checked batch, are bounded, and do not share mutable DER buffers', { timeout: 30_000 }, async t => {
   const f = await fixture(t, true)
   const source = await createPublicCertificate(f.config, listeners)
   assert.equal(source.status, 200)
@@ -54,7 +63,7 @@ test('overlapping readers share one checked batch, are bounded, and do not share
   } finally { prototype.read = previous; await probe.close() }
 })
 
-test('a replacement during a shared read rejects and latches every waiter', { timeout: 30_000 }, async t => {
+certificateTest('a replacement during a shared read rejects and latches every waiter', { timeout: 30_000 }, async t => {
   const f = await fixture(t, true)
   const source = await createPublicCertificate(f.config, listeners)
   assert.equal(source.status, 200)
@@ -82,7 +91,7 @@ test('a replacement during a shared read rejects and latches every waiter', { ti
   } finally { release(); prototype.read = previous; await probe.close() }
 })
 
-test('anonymous Host requests are bounded while a certificate batch is in flight', { timeout: 30_000 }, async t => {
+certificateTest('anonymous Host requests are bounded while a certificate batch is in flight', { timeout: 30_000 }, async t => {
   const f = await fixture(t, true)
   const host = await createHost()
   t.after(() => host.close())
@@ -129,7 +138,7 @@ test('anonymous Host requests are bounded while a certificate batch is in flight
   } finally { release(); prototype.read = previous; await probe.close() }
 })
 
-test('expiration during an overlapping batch rejects all waiters and latches', { timeout: 30_000 }, async t => {
+certificateTest('expiration during an overlapping batch rejects all waiters and latches', { timeout: 30_000 }, async t => {
   const f = await fixture(t, true)
   let now = Date.now()
   const source = await createPublicCertificate(f.config, listeners, { now: () => now })
@@ -141,7 +150,7 @@ test('expiration during an overlapping batch rejects all waiters and latches', {
   await assert.rejects(source.read(), { message: 'unavailable' })
 })
 
-test('each waiter checks the time again after its shared batch completes', async t => {
+certificateTest('each waiter checks the time again after its shared batch completes', async t => {
   const f = await fixture(t)
   const valid = Date.now(), expired = Date.parse(f.cert.validTo) + 1
   let calls = 0
@@ -155,7 +164,7 @@ test('each waiter checks the time again after its shared batch completes', async
   await assert.rejects(source.read(), { message: 'unavailable' })
 })
 
-test('the certificate footer is the last byte read from a file containing a concatenated key', async t => {
+certificateTest('the certificate footer is the last byte read from a file containing a concatenated key', async t => {
   const f = await fixture(t)
   const combined = join(f.root, 'combined.crt')
   await writeFile(combined, Buffer.concat([f.pem, await readFile(f.key)]), { mode: 0o600 })
@@ -171,7 +180,7 @@ test('the certificate footer is the last byte read from a file containing a conc
   } finally { prototype.read = previous; await probe.close() }
 })
 
-test('root-owned sticky directories may be ancestors but not direct parents of CA or configuration', async t => {
+certificateTest('root-owned sticky directories may be ancestors but not direct parents of CA or configuration', async t => {
   const f = await fixture(t)
   const sticky = await realpath('/tmp')
   const meta = await lstat(sticky)

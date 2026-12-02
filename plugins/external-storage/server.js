@@ -380,7 +380,7 @@ async function* trackSftpDownload(stream, signal, reauthorize) {
   if (pending) yield pending
 }
 
-export function createExternalStoragePlugin({ sources, respond, state, origin, getBackupDelegation, fetcher = fetch, thumbnailTransport, internalEgress, googleApiResolution, googleImageResolution, verifySftpPolicy, localPhoto }) {
+export function createExternalStoragePlugin({ sources, respond, state, origin, googleCallbackOrigin, getBackupDelegation, fetcher = fetch, thumbnailTransport, internalEgress, googleApiResolution, googleImageResolution, verifySftpPolicy, localPhoto }) {
   const guardedGoogle = internalEgress !== undefined
   if (googleApiResolution !== undefined && !['client-pinned', 'gateway-v1'].includes(googleApiResolution)) {
     throw new Error('invalid_google_resolution')
@@ -612,7 +612,7 @@ export function createExternalStoragePlugin({ sources, respond, state, origin, g
         if (shouldInvalidate(result)) invalidateSource(id, true)
         return result
       }
-      const google = origin && managementAvailable ? registerGoogleDrive(ctx, { store, locations, visible, manager, fetcher: googleFetcher, thumbnailTransport: googleThumbnailTransport, respond, origin, lifecycle, commitSourceChange }) : null
+      const google = managementAvailable ? registerGoogleDrive(ctx, { store, locations, visible, manager, fetcher: googleFetcher, thumbnailTransport: googleThumbnailTransport, respond, googleCallbackOrigin, lifecycle, commitSourceChange }) : null
       invalidateAvatar = registerGoogleAccountAvatar(ctx, { locations, visible, sameConnection, connectionBinding: cacheBinding,
         cacheFor, snapshotFor: cacheSnapshot, isDenied: id => cacheSafety?.denied(id) ?? true,
         recordDenial(principal, source, snapshot) {

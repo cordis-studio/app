@@ -30,7 +30,7 @@ async function hostProcess(config) {
   let guard
   let mode = config.mode
   await host.mountPlugin('identity', identity, {
-    databasePath: config.databasePath, origin, origins: [origin], resolveRequestOrigin: host.resolveRequestOrigin, respond: httpResponse,
+    databasePath: config.databasePath, origin, respond: httpResponse,
     onLockedSession: value => { guard = value },
   })
   await host.mountPlugin('storage', createStorageRoutesPlugin({

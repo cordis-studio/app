@@ -247,10 +247,10 @@ test('the model plugin uses the provided Fish egress for a complete synthetic au
     return fetch(origin + '/v1/plugins/model-services/gateway/fish-mcp/authorize/' + path, { method: 'POST',
       headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   }
-  const started = await action('start', { mode: 'manual' })
+  const started = await action('manual', { mode: 'manual' })
   assert.equal(started.status, 200)
   const flow = await started.json(), state = new URL(flow.authorizationUrl).searchParams.get('state')
-  const finished = await action('finish', { flowId: flow.flowId, callbackUrl: flow.redirectUri + '?state=' + state + '&code=fixture' })
+  const finished = await action('finish-manual', { flowId: flow.flowId, callbackUrl: flow.redirectUri + '?state=' + state + '&code=fixture' })
   assert.equal(finished.status, 200)
   assert.equal((await finished.json()).status, 'connected')
   assert.deepEqual(calls, [{ path: '/oauth/register', method: 'POST' }, { path: '/oauth/token', method: 'POST' }])

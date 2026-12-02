@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import test from 'node:test'
+import { openIdentityStore } from '@personal-platform/identity-plugin'
 import { createExternalStoragePlugin } from '../plugins/external-storage/server.js'
+import { startApplication } from '../src/application.js'
+import { administratorPermissions } from '../src/configuration.js'
 
 const actor = { id: 'alice', kind: 'user', credential: { kind: 'session' },
   permissions: ['storage:access', 'storage:read', 'plugins:develop'] }
@@ -115,4 +123,58 @@ test('a callback of the wrong transport class is unavailable rather than startin
   assert.equal((await f.capability(tls)).authorizationAvailable, false)
   await assert.rejects(f.run('google-start', tls), error => error.code === 'external_source_unavailable' && error.status === 503)
   assert.deepEqual(f.root, before)
+})
+
+test('Google OAuth uses the current host-attested HTTPS proxy and preserves its callback origin', { timeout: 15000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'cordiss-google-trusted-proxy-'))
+  await mkdir(join(directory, 'identity'), { recursive: true, mode: 0o700 })
+  const proof = randomBytes(32).toString('base64url'), credentials = { username: 'fixture-google-admin', password: randomBytes(24).toString('base64url') }
+  await writeFile(join(directory, '.trusted-https-proxy'), proof, { mode: 0o600 })
+  const identity = openIdentityStore({ databasePath: join(directory, 'identity', 'identity.sqlite') })
+  try { await identity.bootstrapAdministrator({ ...credentials, permissions: administratorPermissions }) } finally { identity.close() }
+  const originalFetch = globalThis.fetch, origin = 'https://fixture.example'
+  let app, exchanges = 0
+  t.after(async () => { globalThis.fetch = originalFetch; await app?.close(); await rm(directory, { recursive: true, force: true }) })
+  globalThis.fetch = async input => {
+    assert.equal(new URL(input).href, 'https://oauth2.googleapis.com/token')
+    exchanges++
+    return Response.json({ access_token: 'fixture-access', refresh_token: 'fixture-refresh', token_type: 'Bearer', expires_in: 3600,
+      scope: 'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file' })
+  }
+  app = await startApplication({ port: 0, bindHost: '127.0.0.1', origin, dataDirectory: directory })
+  await app.host.mountPlugin('probe', { inject: ['platformRoutes'], apply(ctx) {
+    ctx.platformRoutes.register('trust', { public: true }, (_request, context) => ({
+      origin: context.trustedOrigin, transport: context.trustedTransport,
+    }))
+  } })
+  const headers = { Host: 'fixture.example', 'X-Cordiss-Proxy-Proof': proof }
+  const call = (path, { method = 'GET', headers: supplied = {}, body } = {}) => new Promise((resolve, reject) => {
+    const request = httpRequest({ host: '127.0.0.1', port: app.address.port, path, method, headers: supplied }, async response => {
+      const chunks=[];for await(const chunk of response)chunks.push(chunk)
+      resolve({status:response.statusCode,headers:response.headers,body:Buffer.concat(chunks).toString()})
+    })
+    request.on('error',reject);request.end(body)
+  })
+  assert.deepEqual(JSON.parse((await call('/v1/plugins/probe/trust', { headers })).body), { origin, transport: 'https' })
+  const login = await call('/v1/plugins/identity/login', { method: 'POST',
+    headers: { ...headers, Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(credentials) })
+  assert.equal(login.status, 200)
+  const cookie = login.headers['set-cookie'][0].split(';')[0]
+  const action = (name, input, withProof = true) => call('/v1/actions/external-storage.' + name, { method: 'POST',
+    headers: { Host: 'fixture.example', ...(withProof && { 'X-Cordiss-Proxy-Proof': proof }), Origin: origin,
+      Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ input }) })
+  const input = { label: 'Fixture Google', clientId: 'synthetic.apps.googleusercontent.com', clientSecret: 'fixture-secret' }
+  assert.equal((await action('google-start', input, false)).status, 404)
+  const started = await action('google-start', input)
+  assert.equal(started.status, 200, started.body)
+  const flow = JSON.parse(started.body).result, url = new URL(flow.authorizationUrl)
+  assert.equal(url.searchParams.get('redirect_uri'), origin + '/v1/plugins/external-storage/google/callback')
+  const callback = '/v1/plugins/external-storage/google/callback?state=' + url.searchParams.get('state') + '&code=fixture-code'
+  assert.equal((await call(callback, { headers: { Host: 'fixture.example' } })).status, 404)
+  assert.equal((await call(callback, { headers })).status, 200)
+  const finished = await action('google-finish', { flowId: flow.flowId })
+  assert.equal(finished.status, 200, finished.body)
+  const result = JSON.parse(finished.body).result
+  assert.equal(result.status, 'connected'); assert.equal(exchanges, 1)
+  assert.equal(JSON.stringify(result).includes('fixture-refresh'), false)
 })

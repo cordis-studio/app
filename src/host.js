@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { Context, FiberState, Service } from 'cordis'
 import { isCredentialProviderRoute } from '@cordiss/plugin-sdk/host/server'
+import { permitsTrustedTransport } from '@cordiss/plugin-sdk/server'
 import { isActionId, isBearerToken } from '@personal-platform/action-protocol'
 import { createActionPlatform } from './platform-actions.js'
 import { createWebHandler, isWorkspacePagePath } from './web.js'
@@ -112,7 +113,8 @@ async function sendResult(response, result) {
 }
 
 function createRoute(path, options, handler, { fiber, pluginId, credentialMode, browserOrigin, resolveAccess } = {}) {
-  const { method = 'GET', public: isPublic, permission, authenticate, body, maxBodyBytes, bearer, apiKeyHeader, googleApiKeyHeader } = options
+  const { method = 'GET', public: isPublic, permission, authenticate, body, maxBodyBytes, bearer, apiKeyHeader, googleApiKeyHeader,
+    requireHttps = false, allowLoopbackHttp = false } = options
   const protectedRoute = typeof permission === 'string' && permission.trim().length > 0
   const dynamicRoute = typeof resolveAccess === 'function' && permission === undefined
   const publicRoute = isPublic === true && permission === undefined && !dynamicRoute
@@ -133,6 +135,9 @@ function createRoute(path, options, handler, { fiber, pluginId, credentialMode, 
     throw new Error('Google API key header access requires an explicitly public bearer plugin route')
   }
   if (!routeMethods.has(method)) throw new Error('Invalid HTTP route method')
+  if (typeof requireHttps !== 'boolean' || typeof allowLoopbackHttp !== 'boolean' || allowLoopbackHttp && !requireHttps) {
+    throw new Error('Invalid trusted transport policy')
+  }
   if (body !== undefined && (body !== 'json' || method === 'GET' || method === 'HEAD')) {
     throw new Error('Invalid HTTP route body format')
   }
@@ -148,8 +153,14 @@ function createRoute(path, options, handler, { fiber, pluginId, credentialMode, 
   return {
     path, method, tokens, permission, authenticate, jsonLimit, handler, fiber, pluginId,
     credentialMode, browserOrigin, resolveAccess, bearer: bearer === true, apiKeyHeader: apiKeyHeader === true,
-    googleApiKeyHeader: googleApiKeyHeader === true,
+    googleApiKeyHeader: googleApiKeyHeader === true, requireHttps, allowLoopbackHttp,
   }
+}
+
+function permitsTransport(policy, transport) {
+  if (!policy?.requireHttps) return true
+  return permitsTrustedTransport(transport.trustedOrigin, transport.trustedTransport,
+    { allowLoopbackHttp: policy.allowLoopbackHttp === true })
 }
 
 function routesOverlap(first, second) {
@@ -232,9 +243,12 @@ async function* readBytes(request) {
 
 function pluginRequest(request, signal, identityCallback = false, includeBearer = false, includeApiKeyHeader = false, includeGoogleApiKeyHeader = false) {
   const headers = Object.create(null)
+  const headersDistinct = Object.create(null)
   for (const name of exposedRequestHeaders) {
     const value = request.headers[name]
     if (typeof value === 'string') headers[name] = value
+    const distinct = request.headersDistinct[name]
+    if (Array.isArray(distinct)) headersDistinct[name] = Object.freeze([...distinct])
   }
   if (identityCallback && typeof request.headers.cookie === 'string') {
     headers.cookie = request.headers.cookie.split(';').map(value => value.trim())
@@ -252,6 +266,7 @@ function pluginRequest(request, signal, identityCallback = false, includeBearer 
     method: request.method,
     url: request.url,
     headers: Object.freeze(headers),
+    headersDistinct: Object.freeze(headersDistinct),
     remoteAddress: request.socket.remoteAddress ?? '',
     signal,
     ...(includeBearer && { bearerToken: pluginBearer(request, includeApiKeyHeader, includeGoogleApiKeyHeader) }),
@@ -334,7 +349,8 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
       try {
         const origin = new URL('http://' + host)
         const allowed = ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname) && origin.host === host &&
-          Number(origin.port || 80) === address.port && (!canonical || canonical.protocol === 'http:' && canonical.origin === origin.origin)
+          Number(origin.port || 80) === address.port && (!canonical || canonical.protocol === 'http:' &&
+            (canonical.origin === origin.origin || loopbackAlias === origin.host))
         if (allowed) return { trustedOrigin: origin.origin, trustedTransport: 'loopback-development' }
       } catch { /* Unknown hosts are not trusted. */ }
     }
@@ -571,6 +587,7 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
     }
 
     const { route, params } = matching
+    if (!permitsTransport(route, transport)) return sendJson(response, 404, { error: 'not_found' })
     let access
     let policy
     let auditStarted = false
@@ -596,6 +613,7 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
         pluginId: route.pluginId,
         ...(route.path === '/v1/actions/:id' && { actionId: params.id }),
       }
+      if (!permitsTransport(policy, transport)) return sendJson(response, 404, { error: 'not_found' })
       access = await authorizeRequest(request, route, policy, undefined, auditAuthenticated)
       if (access.error) return sendJson(response, access.status, { error: access.error }, access.headers)
     }
@@ -695,6 +713,9 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
 
   function listen(port = 3000, bindHost = '127.0.0.1') {
     if (closing) throw new Error('Host is closing')
+    if (allowLoopbackSecureContext && !['127.0.0.1', '::1'].includes(bindHost)) {
+      throw new Error('Loopback secure context requires a loopback listener')
+    }
     listening ??= (async () => {
       await once(server.listen({ host: bindHost, port }), 'listening')
       return server.address()
