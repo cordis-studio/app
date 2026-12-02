@@ -376,10 +376,43 @@ test('the home gallery and gallery shortcut share one writable folder and its li
     data: { name: '个人相册', parentId: gallery.id } })).status(), 201)
   const item = name => page.locator('.storage-canvas').getByRole('button', { name, exact: true })
   const shortcut = () => page.locator('#module-list').getByRole('link', { name: '图库', exact: true })
+  async function assertContentFillsPage() {
+    const layout = await page.evaluate(() => {
+      const main = document.querySelector('.app-main'), canvas = document.querySelector('.storage-canvas')
+      const footer = document.querySelector('.storage-capacity')
+      const mainBox = main.getBoundingClientRect(), canvasBox = canvas.getBoundingClientRect(), footerBox = footer.getBoundingClientRect()
+      return { availableBottom: mainBox.bottom - parseFloat(getComputedStyle(main).paddingBottom), footerBottom: footerBox.bottom,
+        canvasHeight: canvasBox.height, mainHeight: mainBox.height }
+    })
+    assert.ok(Math.abs(layout.footerBottom - layout.availableBottom) <= 2,
+      `Storage usage should stay at the bottom of the content area: ${JSON.stringify(layout)}`)
+    assert.ok(layout.canvasHeight > layout.mainHeight / 2, 'The gallery should fill the available middle area')
+  }
   await page.goto(origin + '/app/plugins/storage/users/' + id + '/' + encodeURIComponent('图库'))
   await page.waitForURL(url => url.pathname === '/app/plugins/storage/media')
   await item('NAS 测试相册').waitFor(); await item('个人相册').waitFor()
+  await assertContentFillsPage()
+  await page.setViewportSize({ width: 1682, height: 1800 })
+  await assertContentFillsPage()
+  await page.setViewportSize({ width: 1280, height: 850 })
   await page.getByRole('button', { name: '新建虚拟目录', exact: true }).waitFor()
+  const emptySources = route => route.fulfill({ json: { sources: [], canManageVirtual: false } })
+  const emptyGallery = route => new URL(route.request().url()).searchParams.get('parentId') === gallery.id ?
+    route.fulfill({ json: [] }) : route.continue()
+  await page.route('**/v1/plugins/media/photo-sources', emptySources)
+  await page.route('**/v1/plugins/storage/user/**/entries?*', emptyGallery)
+  await page.reload()
+  await page.getByText('暂无文件', { exact: true }).waitFor()
+  await assertContentFillsPage()
+  const emptyOffset = await page.locator('.storage-empty').evaluate(element => {
+    const empty = element.getBoundingClientRect(), canvas = element.closest('.storage-canvas').getBoundingClientRect()
+    return Math.abs(empty.top + empty.height / 2 - (canvas.top + canvas.height / 2))
+  })
+  assert.ok(emptyOffset <= 2, 'The empty gallery remains vertically centered')
+  await page.unroute('**/v1/plugins/media/photo-sources', emptySources)
+  await page.unroute('**/v1/plugins/storage/user/**/entries?*', emptyGallery)
+  await page.reload()
+  await item('NAS 测试相册').waitFor(); await item('个人相册').waitFor()
   assert.equal(await item('音乐').count(), 0)
   assert.equal(await item('视频').count(), 0)
   assert.equal(await item('图库').count(), 0)
@@ -421,6 +454,7 @@ test('the home gallery and gallery shortcut share one writable folder and its li
   await page.setViewportSize({ width: 390, height: 844 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
   await item('个人照片.jpg').waitFor(); await item('NAS 测试相册').waitFor()
+  await assertContentFillsPage()
   await item('NAS 测试相册').tap()
   await item('fixture-source-photo.jpg').waitFor()
   assert.deepEqual(errors, [])
