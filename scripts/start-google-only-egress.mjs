@@ -69,7 +69,9 @@ async function main() {
   delete process.env.CORDISS_GOOGLE_GATEWAY_DNS_TCP
   const googleApiResolution = process.env.CORDISS_GOOGLE_GUARD_API_RESOLUTION
   const googleImageResolution = process.env.CORDISS_GOOGLE_GUARD_IMAGE_RESOLUTION
+  const fishMcpEgress = process.env.CORDISS_FISH_MCP_EGRESS
   if (googleGatewayDnsTcp !== undefined && googleApiResolution !== 'gateway-v1') throw new Error('invalid')
+  if (fishMcpEgress !== undefined && (fishMcpEgress !== '1' || googleApiResolution !== 'gateway-v1')) throw new Error('invalid')
   const [major, minor] = process.versions.node.split('.').map(Number)
   if (major < 22 || (major === 22 && minor < 21) || process.execArgv.length || process.argv.length !== 2 ||
       ['NODE_OPTIONS', 'NODE_DEBUG', 'NODE_DEBUG_NATIVE', 'DEBUG', 'SSLKEYLOGFILE'].some(key => process.env[key]) ||
@@ -97,6 +99,7 @@ async function main() {
   const guardModule = await import('./google-private-egress-guard.mjs')
   const { startPrivateEgressGuard } = guardModule
   if (typeof startPrivateEgressGuard !== 'function') throw new Error('invalid')
+  if (fishMcpEgress === '1' && guardModule.fishMcpGatewayResolutionGuardContractVersion !== 1) throw new Error('invalid')
   const { googleGatewayGuardOptions, googleEgressChildEnvironment, normalizeGoogleGatewayDnsTcp } = await import('../src/google-egress.js')
   const resolutionOptions = googleGatewayGuardOptions(googleApiResolution, guardModule, googleImageResolution)
   const credentials = privateCredential(process.env.CORDISS_GOOGLE_GUARD_CREDENTIAL_FILE)
@@ -114,7 +117,8 @@ async function main() {
   process.on('SIGINT', onInterrupt)
   process.on('SIGTERM', onTerminate)
   try {
-    guard = await startPrivateEgressGuard({ port, certificate, ...credentials, ...resolutionOptions })
+    guard = await startPrivateEgressGuard({ port, certificate, ...credentials, ...resolutionOptions,
+      ...(fishMcpEgress === '1' && { fishMcpResolveEnabled: true }) })
     if (termination) throw new Error('stopped')
     const environment = googleEgressChildEnvironment(process.env, guard, googleApiResolution, googleImageResolution)
     if (googleGatewayDnsTcp !== undefined) environment.CORDISS_GOOGLE_GATEWAY_DNS_TCP = normalizeGoogleGatewayDnsTcp(googleGatewayDnsTcp)

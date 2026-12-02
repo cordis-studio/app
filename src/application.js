@@ -29,6 +29,7 @@ import { createMediaPlugin } from '../plugins/media/server.js'
 import { createBackupsPlugin } from '../plugins/backups/index.js'
 import { createDownloadsPlugin } from '../plugins/downloads/index.js'
 import * as externalStorage from '../plugins/external-storage/server.js'
+import { createFishMcpProxyFetch } from '../plugins/external-storage/google-proxy-fetch.js'
 import { normalizeGoogleGatewayDnsTcp, requireGoogleApiResolution, requireGoogleImageResolution, validateGoogleEgress } from './google-egress.js'
 import { validateReleaseManagedPlugins } from './release-managed-plugins.js'
 import { readTrustedCacheProxyToken } from './trusted-cache-proxy.js'
@@ -111,8 +112,10 @@ export async function startApplication(inputConfig, options = {}) {
   if ('googleApiResolution' in optionsObject || 'googleImageResolution' in optionsObject ||
       ('serviceEgressPolicy' in optionsObject && !Object.hasOwn(optionsObject, 'serviceEgressPolicy')) ||
       ('googleGatewayDnsTcp' in optionsObject && !Object.hasOwn(optionsObject, 'googleGatewayDnsTcp')) ||
+      ('fishMcpEgress' in optionsObject && !Object.hasOwn(optionsObject, 'fishMcpEgress')) ||
       ('guardGatewayImageResolutionContractVersion' in optionsObject && !Object.hasOwn(optionsObject, 'guardGatewayImageResolutionContractVersion')) ||
-      'googleApiResolution' in inputObject || 'googleImageResolution' in inputObject || 'serviceEgressPolicy' in inputObject || 'googleGatewayDnsTcp' in inputObject) {
+      'googleApiResolution' in inputObject || 'googleImageResolution' in inputObject || 'serviceEgressPolicy' in inputObject ||
+      'googleGatewayDnsTcp' in inputObject || 'fishMcpEgress' in inputObject) {
     throw new Error('Invalid internal egress configuration')
   }
   const policyField = Object.getOwnPropertyDescriptor(optionsObject, 'serviceEgressPolicy')
@@ -122,6 +125,10 @@ export async function startApplication(inputConfig, options = {}) {
   }
   const googleDnsTcpField = Object.getOwnPropertyDescriptor(optionsObject, 'googleGatewayDnsTcp')
   if (googleDnsTcpField && !Object.hasOwn(googleDnsTcpField, 'value')) throw new Error('Invalid internal egress configuration')
+  const fishMcpEgressField = Object.getOwnPropertyDescriptor(optionsObject, 'fishMcpEgress')
+  if (fishMcpEgressField && (!Object.hasOwn(fishMcpEgressField, 'value') || fishMcpEgressField.value !== true)) {
+    throw new Error('Invalid Fish MCP egress configuration')
+  }
   const sftpPolicyField = Object.getOwnPropertyDescriptor(optionsObject, 'verifySftpPolicy')
   if (sftpPolicyField && (!Object.hasOwn(sftpPolicyField, 'value') || typeof sftpPolicyField.value !== 'function')) {
     throw new Error('Invalid SFTP policy verifier')
@@ -136,9 +143,11 @@ export async function startApplication(inputConfig, options = {}) {
   const serviceEgressPolicy = policyField?.value
   let internalEgress = requestedEgress
   internalEgress = internalEgress === undefined ? undefined : validateGoogleEgress(internalEgress)
+  if (fishMcpEgressField && !internalEgress) throw new Error('Invalid Fish MCP egress configuration')
   if (internalEgress && externalStorage.internalEgressContractVersion !== 1) throw new Error('external-storage requires internal egress contract v1')
   const googleApiResolution = requireGoogleApiResolution({ serviceEgressPolicy, internalEgress, guardGatewayResolutionContractVersion,
     externalStorageGatewayResolutionContractVersion: externalStorage.googleApiGatewayResolutionContractVersion })
+  if (fishMcpEgressField && googleApiResolution !== 'gateway-v1') throw new Error('Invalid Fish MCP egress configuration')
   const googleImageResolution = requireGoogleImageResolution({ serviceEgressPolicy, internalEgress, guardGatewayImageResolutionContractVersion,
     externalStorageGatewayImageResolutionContractVersion: externalStorage.googleThumbnailGatewayImageResolutionContractVersion })
   const googleDnsTcpSelected = googleGatewayDnsTcp !== undefined
@@ -157,6 +166,7 @@ export async function startApplication(inputConfig, options = {}) {
   let lockedSession
   let dataRootLease
   let preacquiredRuntimeLocks
+  let fishMcpProxy
   let closing
   const disposers = []
   const rawCatalog = createLocalPluginCatalog({
@@ -164,9 +174,10 @@ export async function startApplication(inputConfig, options = {}) {
       const module = await import(pathToFileURL(modulePath).href)
       const options = { grants: grants.permissions, config }
       const factory = credentialPluginFactory(manifest.id, module)
-      requireGoogleProxyTlsContract(manifest.id, module, internalEgress !== undefined, googleApiResolution, googleDnsTcpSelected, googleImageResolution)
+      requireGoogleProxyTlsContract(manifest.id, module, internalEgress !== undefined, googleApiResolution, googleDnsTcpSelected, googleImageResolution, Boolean(fishMcpEgressField))
       if (manifest.id === 'proxy-services') {
         const plugin = factory({ dataDirectory, ...(googleDnsTcpSelected && { googleGatewayDnsTcp }),
+          ...(fishMcpEgressField && { fishMcpGatewayResolveEnabled: true }),
           ...(googleImageResolution === 'gateway-image-v1' && { googleGatewayImageResolveEnabled: true }),
           canReceiveAccount: id => noticeAccess?.(id, 'device:read') === true,
           canAssignAccount: (principal, id) => {
@@ -180,7 +191,8 @@ export async function startApplication(inputConfig, options = {}) {
         return mountServerPlugin(host, manifest, plugin, { ...options, credentials: 1 })
       }
       if (manifest.id === 'model-services') {
-        const plugin = factory({ dataDirectory, isActiveUser: id => noticeAccess?.(id, 'device:read') === true })
+        const plugin = factory({ dataDirectory, isActiveUser: id => noticeAccess?.(id, 'device:read') === true,
+          ...(fishMcpProxy && { fishMcpFetcher: (url, options) => fishMcpProxy(url, options) }) })
         return mountServerPlugin(host, manifest, plugin, { ...options, credentials: 1 })
       }
       return mountServerPlugin(host, manifest, module.default, options)
@@ -192,11 +204,11 @@ export async function startApplication(inputConfig, options = {}) {
     ...rawCatalog,
     async prepare(packageRoot, options) {
       const snapshot = await rawCatalog.prepare(packageRoot, options)
-      requireGoogleProxyBackend(snapshot.manifest, internalEgress !== undefined)
+      requireGoogleProxyBackend(snapshot.manifest, internalEgress !== undefined, Boolean(fishMcpEgressField))
       return snapshot
     },
     async activate(snapshot) {
-      requireGoogleProxyBackend(snapshot?.manifest, internalEgress !== undefined)
+      requireGoogleProxyBackend(snapshot?.manifest, internalEgress !== undefined, Boolean(fishMcpEgressField))
       return rawCatalog.activate(snapshot)
     },
     async install(packageRoot, options) {
@@ -234,6 +246,10 @@ export async function startApplication(inputConfig, options = {}) {
   }
 
   try {
+    if (fishMcpEgressField) {
+      fishMcpProxy = createFishMcpProxyFetch(internalEgress, { resolution: 'gateway-v1' })
+      disposers.push(() => fishMcpProxy.close())
+    }
     // The root lock must precede every open/migration of identity, plugin
     // state and inbox, not just the later storage and task service locks.
     dataRootLease = await acquireDataDirectoryLock(dataDirectory)
@@ -361,7 +377,7 @@ export async function startApplication(inputConfig, options = {}) {
       catalog, dataDirectory: config.dataDirectory, core: enableLegacyExample ? [...corePlugins, legacyExample] : corePlugins,
       store: config.pluginStore ?? bundledStore, excluded: ['service-health'],
       releaseManaged: config.pluginStore === undefined ? releaseManaged : undefined,
-      preflightUpdate: details => preflightGoogleProxyUpdate(details, internalEgress !== undefined, googleApiResolution, googleDnsTcpSelected, googleImageResolution),
+      preflightUpdate: details => preflightGoogleProxyUpdate(details, internalEgress !== undefined, googleApiResolution, googleDnsTcpSelected, googleImageResolution, Boolean(fishMcpEgressField)),
     })
     await manager.start()
     disposers.push(await host.mountPlugin('plugin-manager', manager.component))

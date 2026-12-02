@@ -38,6 +38,18 @@ function googleTarget(value) {
   return url
 }
 
+// Only the Fish MCP OAuth and transport endpoints may use this capability.
+// Callers get a fetch function, never the underlying proxy credentials.
+function fishMcpTarget(value) {
+  const raw = value instanceof URL ? value.href : value
+  if (typeof raw !== 'string' || !raw || raw.length > 8192 || /[\u0000-\u0020\u007f\\]/u.test(raw)) throw new Error('invalid_fish_target')
+  let url
+  try { url = new URL(raw) } catch { throw new Error('invalid_fish_target') }
+  if (url.protocol !== 'https:' || url.hostname !== 'api.fish.audio' || url.port || url.username || url.password ||
+      url.hash || url.search || !['/mcp', '/oauth/register', '/oauth/token'].includes(url.pathname)) throw new Error('invalid_fish_target')
+  return url
+}
+
 function abortError(signal) {
   const timeout = signal?.reason?.name === 'TimeoutError'
   return new DOMException(timeout ? 'The request timed out' : 'The request was aborted', timeout ? 'TimeoutError' : 'AbortError')
@@ -45,7 +57,15 @@ function abortError(signal) {
 
 // `resolve` and `tlsCa` are explicit dependency-injection seams for the local
 // synthetic tests. Production callers pass neither; certificate checks remain on.
-export function createGoogleProxyFetch(input, { resolve, tlsCa, unconsumedTimeoutMs = 300_000, resolution = 'client-pinned' } = {}) {
+export function createGoogleProxyFetch(input, options = {}) {
+  return createRestrictedProxyFetch(input, options, 'google')
+}
+
+export function createFishMcpProxyFetch(input, options = {}) {
+  return createRestrictedProxyFetch(input, options, 'fish-mcp')
+}
+
+function createRestrictedProxyFetch(input, { resolve, tlsCa, unconsumedTimeoutMs = 300_000, resolution = 'client-pinned' } = {}, scope) {
   const proxy = validateGoogleProxy(input)
   if (!['client-pinned', 'gateway-v1'].includes(resolution) || resolution === 'gateway-v1' && resolve !== undefined) {
     throw new Error('invalid_google_resolution')
@@ -94,8 +114,8 @@ export function createGoogleProxyFetch(input, { resolve, tlsCa, unconsumedTimeou
 
   async function perform(value, options = {}) {
     if (closed) throw new Error('google_proxy_unavailable')
-    const url = googleTarget(value)
-    if (resolution === 'gateway-v1' && (!options || typeof options !== 'object' || Array.isArray(options) ||
+    const url = scope === 'fish-mcp' ? fishMcpTarget(value) : googleTarget(value)
+    if ((resolution === 'gateway-v1' || scope === 'fish-mcp') && (!options || typeof options !== 'object' || Array.isArray(options) ||
         Reflect.ownKeys(options).some(key => typeof key !== 'string' || !gatewayRequestOptions.has(key)) ||
         options.redirect !== undefined && options.redirect !== 'error')) throw new Error('invalid_google_request')
     const operationSignal = options.signal ? AbortSignal.any([options.signal, shutdown.signal]) : shutdown.signal
@@ -117,17 +137,20 @@ export function createGoogleProxyFetch(input, { resolve, tlsCa, unconsumedTimeou
       proxyHeaders = { 'x-cordiss-expected-ip': addresses[0].address }
     }
     const method = typeof options.method === 'string' ? options.method.toUpperCase() : options.method === undefined ? 'GET' : ''
-    if (!['GET', 'POST', 'PUT'].includes(method) || url.hostname === 'oauth2.googleapis.com' && method !== 'POST') {
+    if (scope === 'fish-mcp'
+      ? !(url.pathname === '/mcp' ? ['GET', 'POST', 'DELETE'].includes(method) : method === 'POST')
+      : !['GET', 'POST', 'PUT'].includes(method) || url.hostname === 'oauth2.googleapis.com' && method !== 'POST') {
       throw new Error('invalid_google_request')
     }
     let headers
     try { headers = new Headers(options.headers) } catch { throw new Error('invalid_google_request') }
     if (headers.has('proxy-authorization') || headers.has('host') || headers.has('x-cordiss-expected-ip') ||
         headers.has('x-cordiss-gateway-resolve') || headers.has('x-cordiss-resolved-ip') ||
-        resolution === 'gateway-v1' && [...headers.keys()].some(name => name.startsWith('proxy-') || name.startsWith('x-cordiss-'))) {
+        (resolution === 'gateway-v1' || scope === 'fish-mcp') &&
+          [...headers.keys()].some(name => name.startsWith('proxy-') || name.startsWith('x-cordiss-'))) {
       throw new Error('invalid_google_request')
     }
-    if (resolution === 'gateway-v1') {
+    if (resolution === 'gateway-v1' || scope === 'fish-mcp') {
       const encoding = headers.get('accept-encoding')
       if (encoding !== null && encoding.trim().toLowerCase() !== 'identity') throw new Error('invalid_google_request')
       if (encoding === null) headers.set('accept-encoding', 'identity')
@@ -180,7 +203,7 @@ export function createGoogleProxyFetch(input, { resolve, tlsCa, unconsumedTimeou
       if (options.body instanceof Readable && !options.body.readableEnded) options.body.destroy()
       if (redirectStatuses.has(response.status)) { await response.body?.cancel().catch(() => {}); throw new Error('google_proxy_unavailable') }
       const encoding = response.headers.get('content-encoding')
-      if (resolution === 'gateway-v1' && encoding !== null && encoding.trim().toLowerCase() !== 'identity') {
+      if ((resolution === 'gateway-v1' || scope === 'fish-mcp') && encoding !== null && encoding.trim().toLowerCase() !== 'identity') {
         await response.body?.cancel().catch(() => {})
         throw new Error('google_proxy_unavailable')
       }

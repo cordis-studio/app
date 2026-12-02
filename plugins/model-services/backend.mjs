@@ -3,6 +3,7 @@ import { normalizeModelServiceConfig, registerModelServices } from './server.js'
 import { registerModelGateway } from './gateway.js'
 
 export const credentialContractVersion = 1
+export const fishMcpEgressContractVersion = 1
 
 const Config = {
   '~standard': {
@@ -18,13 +19,13 @@ const Config = {
   },
 }
 
-export function createModelServicesPlugin({ isActiveUser, dataDirectory } = {}) {
+export function createModelServicesPlugin({ isActiveUser, dataDirectory, fishMcpFetcher } = {}) {
   return defineServerPlugin({
     id: 'model-services',
     Config,
     setup(ctx, config) {
       registerModelServices(ctx, config)
-      registerModelGateway(ctx, { isActiveUser, dataDirectory })
+      registerModelGateway(ctx, { isActiveUser, dataDirectory, fishMcpFetcher })
     },
   })
 }

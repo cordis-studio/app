@@ -887,9 +887,10 @@ function registerActions(ctx, { services, refreshSeconds, fetcher, owned, probeU
 export function createProxyServicesPlugin({
   services = [], fetcher = fetch, canAssignAccount, canAssignCredentialAccount, probeUrl = latencyUrl,
   dataDirectory, managedDeployment, localPlatform: providedPlatform, managedTestOptions, googleGatewayDnsTcp,
-  googleGatewayImageResolveEnabled = false,
+  googleGatewayImageResolveEnabled = false, fishMcpGatewayResolveEnabled = false,
 } = {}) {
   if (typeof googleGatewayImageResolveEnabled !== 'boolean') throw new Error('invalid_google_image_resolution')
+  if (typeof fishMcpGatewayResolveEnabled !== 'boolean') throw new Error('invalid_fish_mcp_resolution')
   return defineServerPlugin({
     id: 'proxy-services',
     actions: true,
@@ -929,6 +930,7 @@ export function createProxyServicesPlugin({
         const saved = ctx.pluginState.read().managedProxy
         const startupPolicy = { mode: 'rule', rules: saved?.profile?.rules ?? [], fallback: saved?.profile?.fallback ?? 'proxy' }
         const gateway = gatewayConfig && createProxyGateway({ ...gatewayConfig, googleGatewayDnsTcp,
+          fishMcpResolveEnabled: fishMcpGatewayResolveEnabled,
           ...(googleGatewayImageResolveEnabled && gatewayConfig.internalListener && {
             internalListener: { ...gatewayConfig.internalListener, imageResolveEnabled: true },
           }), lookupCountry: geoip?.lookupCountry,

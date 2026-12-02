@@ -8,6 +8,7 @@ import { fishAudioModels } from './speech-providers.js'
 import { configuredFor, discoverProviderModels, officialSource, pixaiImageType, pixaiVersion } from './provider-discovery.js'
 import { pixaiReferenceVideoModels } from './pixai.js'
 import { createFishMcpAuth } from './fish-mcp-auth.js'
+import { probeFishMcp, routeFishMcpFetch } from './fish-mcp-egress.js'
 import { providerBrand } from './provider-brand.js'
 import { readProviderBalance } from './provider-balance.js'
 import { addPixaiCatalogItems, startPixaiCatalogSync, startPixaiLoraCountSync } from './pixai-sync.js'
@@ -512,7 +513,8 @@ async function readResponse(response) {
 }
 function errorPayload(code) { return { error: { message: code, type: 'gateway_error', code } } }
 
-export function registerModelGateway(ctx, { fetcher = fetch, isActiveUser, dataDirectory, authorizationNow, managedProxyFactory = createManagedProxy, managedOAuthRelayFactory = createManagedOAuthRelay } = {}) {
+export function registerModelGateway(ctx, { fetcher = fetch, fishMcpFetcher, isActiveUser, dataDirectory, authorizationNow, managedProxyFactory = createManagedProxy, managedOAuthRelayFactory = createManagedOAuthRelay } = {}) {
+  fetcher = routeFishMcpFetch(fetcher, fishMcpFetcher)
   const { route: registerRoute, effect, pluginState, respond } = ctx
   const available = Boolean(pluginState && typeof pluginState.read === 'function' &&
     typeof pluginState.update === 'function' && typeof respond === 'function')
@@ -694,7 +696,8 @@ export function registerModelGateway(ctx, { fetcher = fetch, isActiveUser, dataD
   })
   registerModelGroupManagement({ route, read, update, withErrors, mutation, checkManager, fail,
     credentials: { group: id => ctx.credentials.group(id) }, maxRequestBytes })
-  const fishMcpAuth = createFishMcpAuth({ read, update, fetcher, fail })
+  const fishMcpAuth = createFishMcpAuth({ read, update, fetcher, fail,
+    ...(fishMcpFetcher && { probe: signal => probeFishMcp(fishMcpFetcher, signal) }) })
   route('gateway/fish-mcp/authorize/start', { permission, method: 'POST', body: 'json' }, mutation(async (request, context) => {
     validateFields(context.input, ['mode', 'sourceId'])
     return fishMcpAuth.start({ origin: request.headers.origin, mode: context.input.mode, principalId: context.principal.id,

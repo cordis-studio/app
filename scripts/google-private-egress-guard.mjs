@@ -17,6 +17,7 @@ const imagePendingLimit = 16
 const imagePendingTimeout = 5_000
 export const googleGatewayResolutionGuardContractVersion = 1
 export const googleGatewayImageResolutionGuardContractVersion = 1
+export const fishMcpGatewayResolutionGuardContractVersion = 1
 
 // Conservative intersection of the existing file and gateway address filters.
 // The guard is a standalone launcher artifact and cannot import plugin sources.
@@ -168,8 +169,9 @@ function gatewayAgent({ port, certificate, track, requireGatewayResolve = false,
 }
 
 export async function startPrivateEgressGuard({ port, certificate, username, password, gatewayResolveEnabled = false,
-  gatewayImageResolveEnabled = false }) {
-  if (typeof gatewayResolveEnabled !== 'boolean' || typeof gatewayImageResolveEnabled !== 'boolean') throw new Error('invalid_google_guard_mode')
+  gatewayImageResolveEnabled = false, fishMcpResolveEnabled = false }) {
+  if (typeof gatewayResolveEnabled !== 'boolean' || typeof gatewayImageResolveEnabled !== 'boolean' ||
+      typeof fishMcpResolveEnabled !== 'boolean' || fishMcpResolveEnabled && !gatewayResolveEnabled) throw new Error('invalid_google_guard_mode')
   const guardUser = 'internal-' + randomBytes(12).toString('hex')
   const guardPassword = randomBytes(32).toString('base64url')
   const expected = 'Basic ' + Buffer.from(guardUser + ':' + guardPassword).toString('base64')
@@ -277,7 +279,8 @@ export async function startPrivateEgressGuard({ port, certificate, username, pas
           incoming.headersDistinct['proxy-authorization']?.length !== 1 || incoming.headersDistinct.authorization !== undefined ||
           incoming.headersDistinct[selectedHeader] !== undefined || incoming.headersDistinct['x-cordiss-gateway-download'] !== undefined ||
           incoming.headersDistinct['x-cordiss-gateway-image-resolve'] !== undefined || head.length ||
-          Number(destination[2]) !== 443 || !gatewayResolveHosts.has(destination[1]))) return closeConnect(client, 502)
+          Number(destination[2]) !== 443 || !(gatewayResolveHosts.has(destination[1]) ||
+            fishMcpResolveEnabled && destination[1] === 'api.fish.audio'))) return closeConnect(client, 502)
     const abort = new AbortController()
     client.once('close', () => abort.abort())
     const disconnected = () => { abort.abort(); client.destroy() }

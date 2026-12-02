@@ -67,7 +67,7 @@ function callbackParts(value,redirect,fail){
   return {state,code,denied:error!==null}
 }
 
-export function createFishMcpAuth({read,update,fetcher=fetch,fail,now=Date.now}){
+export function createFishMcpAuth({read,update,fetcher=fetch,probe,fail,now=Date.now}){
   const refreshing=new Map()
   async function start({origin,mode,principalId,reauthorize,signal,sourceId}){
     const redirect=callbackAddress(origin,mode,fail)
@@ -176,14 +176,20 @@ export function createFishMcpAuth({read,update,fetcher=fetch,fail,now=Date.now})
       if(!connection||connection.status!=='ready'||!validSecret(connection.accessToken))fail(409,'oauth_reauthorization_required')
       if(Number.isFinite(connection.expiresAt)&&connection.expiresAt>now()+60000)return connection.accessToken
       if(!validSecret(connection.refreshToken))fail(409,'oauth_reauthorization_required')
+      // A known outage before dispatch must not invalidate a refresh token.
+      if(probe){try{await probe(signal)}catch{fail(502,'oauth_unavailable')}}
       update(root=>{const current=authState(root).connections.find(item=>item.id===connectionId)
-        if(!current||current.status!=='ready'||current.refreshToken!==connection.refreshToken)fail(409,'oauth_reauthorization_required')
+        if(!current||current.status!=='ready'||current.refreshToken!==connection.refreshToken||
+          current.clientId!==connection.clientId||current.grantId!==connection.grantId)fail(409,'oauth_reauthorization_required')
         current.status='refreshing'})
       let value
       try{value=await exchange(fetcher,{grant_type:'refresh_token',client_id:connection.clientId,refresh_token:connection.refreshToken,resource:RESOURCE},signal,fail)}
-      catch(error){update(root=>{const current=authState(root).connections.find(item=>item.id===connectionId);if(current?.status==='refreshing')current.status='reauthorization_required'});throw error}
+      catch(error){update(root=>{const current=authState(root).connections.find(item=>item.id===connectionId)
+        if(current?.status==='refreshing'&&current.refreshToken===connection.refreshToken&&
+          current.clientId===connection.clientId&&current.grantId===connection.grantId)current.status='reauthorization_required'});throw error}
       update(root=>{const current=authState(root).connections.find(item=>item.id===connectionId)
-        if(!current||current.status!=='refreshing'||current.refreshToken!==connection.refreshToken)fail(409,'oauth_reauthorization_required')
+        if(!current||current.status!=='refreshing'||current.refreshToken!==connection.refreshToken||
+          current.clientId!==connection.clientId||current.grantId!==connection.grantId)fail(409,'oauth_reauthorization_required')
         current.accessToken=value.access_token;current.refreshToken=value.refresh_token??connection.refreshToken
         current.expiresAt=now()+(value.expires_in??300)*1000;current.status='ready'})
       return value.access_token

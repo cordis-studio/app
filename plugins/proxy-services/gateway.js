@@ -216,9 +216,11 @@ async function readInternalFile(path, { privateKey, lifetime }) {
 export function createProxyGateway(config, { lookupHost, rawLookupGatewayHost } = {}) {
   const { endpoint, bindHost, port, secure, tls, internalCapability, internalConfigured, internalListener } = gatewaySettings(config)
   let googleDnsTcp
+  const fishMcpResolveEnabled = config.fishMcpResolveEnabled === true
+  if (config.fishMcpResolveEnabled !== undefined && typeof config.fishMcpResolveEnabled !== 'boolean') throw new Error('invalid_fish_mcp_resolution')
   const googleDnsTcpSelected = config.googleGatewayDnsTcp !== undefined
   if (googleDnsTcpSelected && internalListener) {
-    try { googleDnsTcp = createGoogleDnsTcpResolver(config.googleGatewayDnsTcp) } catch { /* Only the Google resolve path is disabled. */ }
+    try { googleDnsTcp = createGoogleDnsTcpResolver(config.googleGatewayDnsTcp) } catch { /* The guarded resolve path remains unavailable. */ }
   }
   const googleResolveAvailable = !googleDnsTcpSelected || Boolean(googleDnsTcp)
   const lifetime = new AbortController()
@@ -405,7 +407,7 @@ export function createProxyGateway(config, { lookupHost, rawLookupGatewayHost } 
     try {
       address = gatewayResolve
         ? canonicalIp(imageResolve ? await resolveImage(target.host, signal, rawLookupGatewayHost)
-          : await (googleDnsTcp ? googleDnsTcp(target.host, signal) :
+          : await (googleDnsTcp && target.host !== 'api.fish.audio' ? googleDnsTcp(target.host, signal) :
             resolveGatewayAddress(target.host, signal, rawLookupGatewayHost, { timeoutMs: googleDnsTimeout })))
         : await resolveTarget(target.host, expected, signal)
     } catch { throw Object.assign(new Error('destination_denied'), { status: 403 }) }
@@ -497,7 +499,8 @@ export function createProxyGateway(config, { lookupHost, rawLookupGatewayHost } 
         expected = expectedIp(incoming)
         if (requested !== undefined) {
           if (!requireExpected || !session.strict || requested.length !== 1 || requested[0] !== '1' ||
-              requestedImage !== undefined || expected !== undefined || target.port !== 443 || !gatewayResolveHosts.has(target.host) ||
+              requestedImage !== undefined || expected !== undefined || target.port !== 443 ||
+              !(gatewayResolveHosts.has(target.host) || fishMcpResolveEnabled && target.host === 'api.fish.audio') ||
               incoming.httpVersion !== '1.1' || head.length || headers['content-length'] !== undefined ||
               headers['transfer-encoding'] !== undefined || headers.expect !== undefined || headers['x-cordiss-pinned-ip'] !== undefined) {
             throw new Error('invalid_gateway_resolve')

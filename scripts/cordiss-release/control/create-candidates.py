@@ -65,6 +65,7 @@ class UnixHTTP(http.client.HTTPConnection):
   self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.sock.settimeout(20);self.sock.connect('/run/docker.sock')
 def create(name,image,maintenance):
  body=copy.deepcopy(config);values=dict(env);body['Image']=image
+ if image==p['candidate']:values['CORDISS_FISH_MCP_EGRESS']='1'
  if maintenance:values['CORDISS_CLOUD_BACKUP_MAINTENANCE']='1'
  body['Env']=[k+'='+v for k,v in values.items()];body['HostConfig']=host
  conn=UnixHTTP('localhost',timeout=20)
