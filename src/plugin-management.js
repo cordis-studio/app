@@ -1,10 +1,9 @@
-import { constants } from 'node:fs'
-import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { PLUGIN_MANIFEST_FILENAME } from '@cordiss/plugin-sdk'
+import { PLUGIN_MANIFEST_FILENAME, declaredPackageFiles } from '@cordiss/plugin-sdk'
 import Ajv2020 from 'ajv/dist/2020.js'
-import { readLocalPlugin } from '../packages/plugin-sdk/sdk/local-package.mjs'
+import { readLocalPlugin, readPackageBytes } from '../packages/plugin-sdk/sdk/local-package.mjs'
 import { httpResponse } from './host.js'
 import { validateReleaseManagedPlugins } from './release-managed-plugins.js'
 
@@ -87,50 +86,16 @@ function requireGrants(manifest, entry) {
   }
 }
 
-async function readPackageBytes(file, limit) {
-  // The publisher may rebuild while the store is open. Never copy a symlink,
-  // an unbounded replacement, or bytes from an unexpected path.
-  if (await realpath(file) !== file) throw new Error('Plugin source changed path')
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    const before = await handle.stat({ bigint: true })
-    if (!before.isFile() || before.size > BigInt(limit)) throw new Error('Invalid plugin package file size')
-
-    const bytes = Buffer.alloc(Number(before.size))
-    let offset = 0
-    while (offset < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
-      if (bytesRead === 0) throw new Error('Plugin source changed while copying')
-      offset += bytesRead
-    }
-    const after = await lstat(file, { bigint: true })
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
-        before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || await realpath(file) !== file) {
-      throw new Error('Plugin source changed while copying')
-    }
-    return bytes
-  } finally {
-    await handle.close()
-  }
-}
-
 async function stagePackage(source, destination) {
-  const { manifest, files } = await readLocalPlugin(source.directory)
+  const { manifest, root } = await readLocalPlugin(source.directory)
   requireGrants(manifest, source)
   if (manifest.id !== source.manifest.id || manifest.version !== source.manifest.version) {
     throw new ManagementError(409, 'conflict')
   }
-  const declared = [
-    [manifest.entries.backend, files.backend],
-    [manifest.entries.browser, files.browser],
-    ...manifest.entries.styles.map((name, index) => [name, files.styles[index]]),
-    ...manifest.entries.assets.map((name, index) => [name, files.assets[index]]),
-  ]
   let budget = packageLimit
   await mkdir(destination, { mode: 0o700 })
-  for (const [name, file] of declared) {
-    if (!file) continue
-    const bytes = await readPackageBytes(file, budget)
+  for (const name of declaredPackageFiles(manifest)) {
+    const bytes = await readPackageBytes(join(root, name), budget)
     budget -= bytes.length
     const output = join(destination, name)
     await mkdir(dirname(output), { mode: 0o700, recursive: true })

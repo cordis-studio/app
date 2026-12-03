@@ -1,9 +1,10 @@
 {
   "name": "@cordiss/services-dashboard",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "private": true,
   "type": "module",
   "files": [
+    "handbook",
     "cordiss.plugin.json",
     "browser.mjs",
     "style.css",

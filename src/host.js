@@ -306,7 +306,7 @@ function onResponseAuditComplete(response, startedMonotonic, complete) {
   if (response.destroyed) onClose()
 }
 
-export async function createHost({ webRoot, pluginAssets, devPlugins, browserOrigin, pluginState, inbox,
+export async function createHost({ webRoot, pluginAssets, devPlugins, documentation, browserOrigin, pluginState, inbox,
   trustedProxyToken, allowLoopbackSecureContext = false } = {}) {
   if (pluginAssets !== undefined && typeof pluginAssets !== 'function') {
     throw new TypeError('Plugin assets handler must be a function')
@@ -538,6 +538,7 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, browserOri
     const startedMonotonic = process.hrtime.bigint()
     const transport = trustedCacheTransport(request)
     const path = request.url.split('?', 1)[0]
+    if (documentation?.(request, response, path)) return
     if (serveWeb && loopbackAlias && isWorkspacePagePath(path) && request.method === 'GET' && request.headers.host === loopbackAlias) {
       return sendResult(response, httpResponse(302, undefined, { Location: new URL(request.url, canonical).href }))
     }

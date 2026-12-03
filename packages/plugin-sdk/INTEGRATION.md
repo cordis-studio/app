@@ -237,3 +237,7 @@ Gemini 原生客户端可按相同方式在公共 Bearer 路由显式声明 `goo
 `registerPersonal(type, {actions,canIssue,issue,manage,usage})` 在插件激活期间可为本人凭证提供创建、管理和分页用量。管理回调接收 `{principal,credential,input}`，应从当前主体及本插件业务资源校验实际权限。宿主会校验会话、持有者和响应字段。普通类型的秘密只随签发或轮换返回一次。已有平台、模型和代理凭证使用对应保留类型。
 
 经 `resolve` 确认识别后，HTTP 处理器可以向 `context.auditCredential(type, id, operation)` 登记一次调用，使用稳定的操作名。宿主在响应完成或中断后记录状态和耗时；业务消费账本继续由插件维护。相关命令、状态和迁移约定见 [统一凭证契约 v1](../../docs/unified-credentials-v1.md)。
+
+## 发布服务文档与 Skill
+
+插件可在 `cordiss.plugin.json` 的 `documentation` 字段登记包内的公开资料，完整示例见[登记服务文档](../../src/handbook/publishing.md)。安装、更新、启停以及开发热更新使用同一个包快照。启用的插件同时出现在文档站 `/docs/`、纯文本目录 `/docs/raw/` 和机器可读索引 `/docs/index.json`。

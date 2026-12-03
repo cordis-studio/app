@@ -1,8 +1,8 @@
 {
   "name": "@personal-platform/media-subscriptions",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
-  "files": ["cordiss.plugin.json", "dist"],
+  "files": ["handbook", "cordiss.plugin.json", "dist"],
   "peerDependencies": { "@cordiss/plugin-sdk": "1.0.0" }
 }

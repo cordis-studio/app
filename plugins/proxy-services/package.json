@@ -1,8 +1,8 @@
 {
   "name": "@personal-platform/proxy-services",
-  "version": "1.10.3-cordiss-google.17",
+  "version": "1.10.3-cordiss-google.19",
   "private": true,
   "type": "module",
-  "files": ["cordiss.plugin.json", "dist", "LOCAL_PLATFORM.md", "macos-local-proxy.swift"],
+  "files": ["handbook", "cordiss.plugin.json", "dist", "LOCAL_PLATFORM.md", "macos-local-proxy.swift"],
   "peerDependencies": { "@cordiss/plugin-sdk": "1.0.0" }
 }

@@ -9,7 +9,7 @@ const scopePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*$/
 const servicePattern = /^[A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*$/
 const fileSegmentPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const versionPattern = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*))?(?:\+[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?$/
-const manifestKeys = ['id', 'version', 'sdkVersion', 'entries', 'permissions', 'requires', 'provides', 'routeScopes', 'configSchema']
+const manifestKeys = ['id', 'version', 'sdkVersion', 'entries', 'permissions', 'requires', 'provides', 'routeScopes', 'configSchema', 'documentation']
 const entryKeys = ['backend', 'browser', 'styles', 'assets']
 
 function requireRecord(value, field, allowedKeys) {
@@ -71,6 +71,32 @@ function serviceVersions(input, field) {
   return Object.freeze(Object.fromEntries(entries))
 }
 
+function documentTitle(value) {
+  if (typeof value !== 'string' || !value.trim() || value.trim() !== value || value.length > 160 || /[\u0000-\u001f\u007f]/u.test(value)) {
+    throw new TypeError('Invalid documentation title')
+  }
+  return value
+}
+
+// All declared pages are public, relative to the package's handbook/ directory.
+export function validateDocumentation(input) {
+  const { title, pages } = requireRecord(input, 'documentation', ['title', 'pages'])
+  if (!Array.isArray(pages) || !pages.length) throw new TypeError('Expected documentation pages')
+  const names = new Set()
+  return Object.freeze({ title: documentTitle(title), pages: Object.freeze(pages.map(item => {
+    const page = requireRecord(item, 'documentation page', ['path', 'title'])
+    const path = requireFile(page.path, 'documentation path')
+    if (!/\.(?:md|txt|json)$/.test(path) || names.has(path.toLowerCase())) throw new TypeError('Invalid or repeated documentation path')
+    names.add(path.toLowerCase())
+    return Object.freeze({ path, title: documentTitle(page.title) })
+  })) })
+}
+
+export function declaredPackageFiles({ entries, documentation }) {
+  return [entries.backend, entries.browser, ...entries.styles, ...entries.assets,
+    ...(documentation?.pages ?? []).map(({ path }) => 'handbook/' + path)].filter(Boolean)
+}
+
 export function validateManifest(input) {
   const source = requireRecord(input, 'plugin manifest', manifestKeys)
   const id = requireToken(source.id, 'plugin ID', pluginIdPattern)
@@ -93,9 +119,10 @@ export function validateManifest(input) {
     throw new TypeError('Plugin styles and assets require a browser entry')
   }
 
-  const declaredFiles = [normalizedEntries.backend, normalizedEntries.browser, ...normalizedEntries.styles, ...normalizedEntries.assets]
+  const documentation = source.documentation === undefined ? undefined : validateDocumentation(source.documentation)
+  const declaredFiles = declaredPackageFiles({ entries: normalizedEntries, documentation })
   const uniqueFiles = new Set([PLUGIN_MANIFEST_FILENAME])
-  for (const file of declaredFiles.filter(Boolean)) {
+  for (const file of declaredFiles) {
     const key = file.toLowerCase()
     if (uniqueFiles.has(key)) throw new TypeError(`Plugin file names must be distinct: ${file}`)
     uniqueFiles.add(key)
@@ -109,6 +136,7 @@ export function validateManifest(input) {
   if (configSchema && !normalizedEntries.backend) throw new TypeError('Plugin configuration requires a backend entry')
   return Object.freeze({ id, version, sdkVersion, entries: Object.freeze(normalizedEntries), permissions, routeScopes, requires, provides,
     ...(configSchema && { configSchema }),
+    ...(documentation && { documentation }),
   })
 }
 

@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util'
 import Ajv2020 from 'ajv/dist/2020.js'
 import ts from 'typescript'
 import { readLocalPlugin } from '../packages/plugin-sdk/sdk/local-package.mjs'
-import { PLUGIN_MANIFEST_FILENAME } from '../packages/plugin-sdk/sdk/manifest.mjs'
+import { PLUGIN_MANIFEST_FILENAME, declaredPackageFiles } from '../packages/plugin-sdk/sdk/manifest.mjs'
 import { identitySchemaVersion } from '../plugins/identity/src/database.js'
 
 const factories = { 'model-services': 'createModelServicesPlugin', 'proxy-services': 'createProxyServicesPlugin' }
@@ -130,18 +130,12 @@ function verifyBackend(bytes, id) {
 
 async function snapshot(release, id) {
   const root = join(release, 'plugins', id)
-  const { manifest, files } = await readLocalPlugin(root)
+  const { manifest, files, root: packageRoot } = await readLocalPlugin(root)
   if (manifest.id !== id || !files.backend) fail('The release does not contain the expected plugin package.')
-  const paths = [
-    [manifest.entries.backend, files.backend], [manifest.entries.browser, files.browser],
-    ...manifest.entries.styles.map((name, index) => [name, files.styles[index]]),
-    ...manifest.entries.assets.map((name, index) => [name, files.assets[index]]),
-  ]
   let budget = packageLimit
   const parts = new Map()
-  for (const [path, file] of paths) {
-    if (!file) continue
-    const bytes = await readRegular(file, budget)
+  for (const path of declaredPackageFiles(manifest)) {
+    const bytes = await readRegular(join(packageRoot, path), budget)
     budget -= bytes.length
     parts.set(path, bytes)
   }

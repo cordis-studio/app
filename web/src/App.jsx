@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useLocation } from 'react-router-dom'
 import {
-  ArrowLeft, ArrowRight, Bell, Check, Clock3, Cloud, Download, FileText, Film, HardDrive, House, Image, LayoutGrid, LogOut, Mail, Megaphone, Music,
+  ArrowLeft, ArrowRight, Bell, BookOpen, Check, Clock3, Cloud, Download, FileText, Film, HardDrive, House, Image, LayoutGrid, LogOut, Mail, Megaphone, Music,
   Palette, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plus, Puzzle, Settings, Settings2, ShieldCheck, SlidersHorizontal, Trash2, UserRound,
 } from 'lucide-react'
 import { PluginPanels, PluginRouteOutlet, usePluginNavigation } from '@cordiss/plugin-sdk/host/react'
@@ -18,6 +18,7 @@ import PluginManagementPage from './PluginManagementPage.jsx'
 import { WorkspaceBreadcrumbContext, WorkspaceBreadcrumbs } from './components/WorkspaceBreadcrumbs.jsx'
 import WorkspaceFileUploads from './components/WorkspaceFileUploads.jsx'
 import { ToolbarButton } from './components/ToolbarButton.jsx'
+import { Button } from './components/ui/button.jsx'
 import { WorkspaceSortableList } from './components/WorkspaceSortableList.jsx'
 import { DriveLocationAvatar, driveStatusLabel } from './components/DriveLocationAvatar.jsx'
 import { Notification } from './components/Notification.jsx'
@@ -907,6 +908,11 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
           {hasWorkspaceToolbar && <div className="app-header-file-tools"
             data-toolbar={hasFileToolbar ? 'files' : sdkPath === '/app/plugins/private-vault' ? 'vault' : 'page'} ref={setFileToolbarSlot} />}
           <div className="app-toolbar app-actions">
+              {showOverview && <Button asChild variant="ghost" size="icon" className="toolbar-button">
+                <a href="/docs/" title={t('navigation.serviceDocs')} aria-label={t('navigation.serviceDocs')}>
+                  <BookOpen aria-hidden="true" size={20} strokeWidth={1.8} />
+                </a>
+              </Button>}
               {isInbox && (
                 <>
                   {inbox.state.value?.canManage && <ToolbarButton label={t('inbox.announce')} icon={Megaphone}

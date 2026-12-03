@@ -12,6 +12,7 @@
     "./client": "./client.js"
   },
   "files": [
+    "handbook",
     "server.js",
     "protocol.js",
     "client.js",

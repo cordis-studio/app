@@ -1,0 +1,25 @@
+{
+  "title": "平台接入",
+  "pages": [
+    {
+      "path": "guide.md",
+      "title": "使用 CordisS"
+    },
+    {
+      "path": "SKILL.md",
+      "title": "发现服务并接入"
+    },
+    {
+      "path": "publishing.md",
+      "title": "为服务登记文档"
+    },
+    {
+      "path": "health.md",
+      "title": "查看服务健康"
+    },
+    {
+      "path": "inbox.md",
+      "title": "使用站内信"
+    }
+  ]
+}

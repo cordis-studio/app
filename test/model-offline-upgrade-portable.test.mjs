@@ -37,8 +37,8 @@ const activeKeyId = 'synthetic-old-active-key'
 const sourceId = 'synthetic-disabled-proxy'
 const user = { username: 'upgrade-fixture', password: 'synthetic-upgrade-password-42' }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
-const targetVersion = process.env.CORDISS_EXPECT_MODEL_VERSION ?? '1.12.3'
-const previousVersion = process.env.CORDISS_SYNTHETIC_PREVIOUS_MODEL_VERSION ?? '1.12.2'
+const targetVersion = process.env.CORDISS_EXPECT_MODEL_VERSION ?? JSON.parse(await readFile(join(hostRoot, 'plugins/model-services/package.json'), 'utf8')).version
+const previousVersion = process.env.CORDISS_SYNTHETIC_PREVIOUS_MODEL_VERSION ?? '1.12.3'
 const initiallyEnabled = process.env.CORDISS_SYNTHETIC_MANAGED_ENABLED === '1'
 
 async function treeSummary(root) {
@@ -108,7 +108,10 @@ test('offline snapshot cutover loads candidate backend without executing old pac
     assert.deepEqual(oldManifest.permissions, candidate.permissions)
     assert.deepEqual(oldManifest.routeScopes ?? [], candidate.routeScopes ?? [])
     assert.deepEqual(oldManifest.configSchema, candidate.configSchema)
-  } else await writeFile(oldManifestPath, JSON.stringify(oldManifest))
+  } else {
+    delete oldManifest.documentation
+    await writeFile(oldManifestPath, JSON.stringify(oldManifest))
+  }
   await writeFile(join(oldPackage, oldManifest.entries.backend),
     `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(oldRan)}, 'old backend ran'); throw Error('old backend must never load');`)
   const priorRecord = { enabled: true, permissions: ['device:read'], scopes: [],

@@ -4,7 +4,7 @@ import { watch } from 'node:fs'
 import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
-import { PLUGIN_MANIFEST_FILENAME, validateManifest } from '@cordiss/plugin-sdk'
+import { PLUGIN_MANIFEST_FILENAME, declaredPackageFiles, validateManifest } from '@cordiss/plugin-sdk'
 import { publishDevPluginBuild } from '@cordiss/plugin-sdk/host/dev-build'
 import { readLocalPlugin } from '../packages/plugin-sdk/sdk/local-package.mjs'
 
@@ -13,10 +13,6 @@ const toolingDirectories = new Set(['node_modules', '.git', '.vite', '.cache', '
 const quietPeriod = 150
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 const useProcessGroup = process.platform !== 'win32'
-
-function declaredFiles({ entries }) {
-  return [entries.backend, entries.browser, ...entries.styles, ...entries.assets].filter(Boolean)
-}
 
 function isWithin(directory, path) {
   const name = relative(directory, path)
@@ -82,7 +78,7 @@ async function runBuild(source, signal) {
 }
 
 function createPublisher(source, pointer, generations, initialManifest) {
-  let outputs = new Set(declaredFiles(initialManifest).map(name => resolve(source, name)))
+  let outputs = new Set(declaredPackageFiles(initialManifest).map(name => resolve(source, name)))
   const recent = []
 
   function isOutput(filename, duringBuild) {
@@ -99,7 +95,7 @@ function createPublisher(source, pointer, generations, initialManifest) {
   async function build(signal, isStale = () => false) {
     const plan = await readPlan(source)
     if (plan.id !== initialManifest.id) throw new Error('The watched plugin ID changed')
-    outputs = new Set(declaredFiles(plan).map(name => resolve(source, name)))
+    outputs = new Set(declaredPackageFiles(plan).map(name => resolve(source, name)))
     await runBuild(source, signal)
     if (isStale()) return
     const { manifest, root } = await readLocalPlugin(source)
@@ -108,7 +104,7 @@ function createPublisher(source, pointer, generations, initialManifest) {
     const generation = await mkdtemp(join(generations, manifest.id + '-'))
     let published = false
     try {
-      for (const name of declaredFiles(manifest)) {
+      for (const name of declaredPackageFiles(manifest)) {
         signal.throwIfAborted()
         const destination = join(generation, name)
         await mkdir(dirname(destination), { recursive: true })

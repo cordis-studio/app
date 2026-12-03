@@ -1,7 +1,20 @@
 {
   "id": "proxy-services",
-  "version": "1.10.3-cordiss-google.17",
+  "version": "1.10.3-cordiss-google.19",
   "sdkVersion": "1.0.0",
+  "documentation": {
+    "title": "代理服务",
+    "pages": [
+      {
+        "path": "guide.md",
+        "title": "取得和使用代理订阅"
+      },
+      {
+        "path": "SKILL.md",
+        "title": "在客户端接入个人代理"
+      }
+    ]
+  },
   "entries": { "backend": "dist/backend.mjs", "browser": "dist/browser.mjs", "styles": ["dist/style.css"] },
   "permissions": ["device:read", "plugins:develop"],
   "configSchema": {

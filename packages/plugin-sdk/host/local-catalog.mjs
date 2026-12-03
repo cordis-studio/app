@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
-import { readLocalPlugin } from '../sdk/local-package.mjs'
+import { readLocalPlugin, readPackageBytes } from '../sdk/local-package.mjs'
 import { catalogPath, pluginAssetPath } from './asset-path.mjs'
 
 const mime = new Map([
@@ -36,6 +36,11 @@ export function createLocalPluginCatalog({ mountBackend, temporaryDirectory = tm
     return [...plugins.values()].filter(record => record.state === 'ready').map(record => record.manifest)
   }
 
+  function listDocumentation() {
+    return [...plugins.values()].filter(record => record.state === 'ready' && record.documentation)
+      .map(record => record.documentation)
+  }
+
   async function prepare(packageRoot, { trusted, permissions = [], scopes = [], config } = {}) {
     if (trusted !== true) throw new Error('Explicit trust is required to install a local plugin')
     if (disposal) throw new Error('Plugin catalog is closing')
@@ -62,7 +67,7 @@ export function createLocalPluginCatalog({ mountBackend, temporaryDirectory = tm
       const info = await lstat(file, { bigint: true })
       if (!info.isFile()) throw new Error('Plugin build file changed type while reading: ' + name)
       if (size + Number(info.size) > maxPackageBytes) throw new Error('Plugin package exceeds host size limit')
-      const bytes = await readFile(file)
+      const bytes = await readPackageBytes(file, maxPackageBytes - size)
       size += bytes.length
       if (size > maxPackageBytes) throw new Error('Plugin package exceeds host size limit')
       revisionHash.update(JSON.stringify([name, bytes.length])).update(bytes)
@@ -78,6 +83,17 @@ export function createLocalPluginCatalog({ mountBackend, temporaryDirectory = tm
         assets.set(name, await read(name, file))
       }
     }
+    let documentation
+    if (manifest.documentation) {
+      const pages = []
+      const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+      for (const [index, page] of manifest.documentation.pages.entries()) {
+        const content = decoder.decode(await read('handbook/' + page.path, files.documentation[index]))
+        pages.push(Object.freeze({ ...page, content }))
+      }
+      documentation = Object.freeze({ id: manifest.id, version: manifest.version,
+        title: manifest.documentation.title, pages: Object.freeze(pages) })
+    }
     for (const [file, before] of observed) {
       const after = await lstat(file, { bigint: true })
       if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
@@ -87,9 +103,12 @@ export function createLocalPluginCatalog({ mountBackend, temporaryDirectory = tm
     }
     if (disposal) throw new Error('Plugin catalog is closing')
     const revision = revisionHash.digest('hex')
-    const client = files.browser ? Object.freeze({ manifest, revision, grants }) : undefined
+    // Existing browser SDKs reject unknown manifest fields. Documentation
+    // belongs to the server and is discovered separately through /docs/.
+    const { documentation: _published, ...browserManifest } = manifest
+    const client = files.browser ? Object.freeze({ manifest: Object.freeze(browserManifest), revision, grants }) : undefined
     const snapshot = Object.freeze({ manifest, revision, client })
-    snapshots.set(snapshot, { assets, backend, grants, config })
+    snapshots.set(snapshot, { assets, backend, grants, config, documentation })
     return snapshot
   }
 
@@ -117,10 +136,10 @@ export function createLocalPluginCatalog({ mountBackend, temporaryDirectory = tm
 
   async function activate(snapshot) {
     if (disposal) throw new Error('Plugin catalog is closing')
-    const { assets, backend, grants, config } = getSnapshot(snapshot)
+    const { assets, backend, grants, config, documentation } = getSnapshot(snapshot)
     const { manifest, client } = snapshot
     if (plugins.has(manifest.id)) throw new Error('Plugin is already installed: ' + manifest.id)
-    const record = { state: 'installing', manifest, assets, client }
+    const record = { state: 'installing', manifest, assets, client, documentation }
     plugins.set(manifest.id, record)
     record.installation = (async () => {
       try {
@@ -196,5 +215,5 @@ export function createLocalPluginCatalog({ mountBackend, temporaryDirectory = tm
     return disposal
   }
 
-  return { prepare, activate, retain, install, uninstall, handle, list, listActiveManifests, dispose }
+  return { prepare, activate, retain, install, uninstall, handle, list, listActiveManifests, listDocumentation, dispose }
 }

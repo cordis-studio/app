@@ -51,6 +51,7 @@
     "clsx": "2.1.1",
     "cordis": "4.0.0-rc.13",
     "lucide-react": "1.74.0",
+    "markdown-it": "14.3.3",
     "mmdb-lib": "^3.0.5",
     "nodemailer": "10.6.0",
     "radix-ui": "1.8.1",

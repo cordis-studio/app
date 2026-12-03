@@ -24,6 +24,7 @@ import { openPlatformInbox } from './platform-inbox.js'
 import { installPlatformInboxRoutes } from './platform-inbox-routes.js'
 import { createUserPreferences, installUserPreferenceRoutes } from './user-preferences.js'
 import { installDashboardRoutes } from './platform-dashboard.js'
+import { createDocumentationHandler } from './documentation/routes.js'
 import { readLocalPlugin } from '../packages/plugin-sdk/sdk/local-package.mjs'
 import { createMediaPlugin } from '../plugins/media/server.js'
 import { createBackupsPlugin } from '../plugins/backups/index.js'
@@ -257,7 +258,8 @@ export async function startApplication(inputConfig, options = {}) {
     pluginState = await openPluginState(config.dataDirectory)
     const trustedProxyToken = config.origin?.startsWith('https://') ? await readTrustedCacheProxyToken(dataDirectory) : undefined
     const loopbackCache = config.allowLoopbackSecureContext ?? (process.env.CORDISS_ALLOW_LOOPBACK_SECURE_CONTEXT === '1')
-    host = await createHost({ webRoot, pluginAssets: catalog.handle, devPlugins: development?.handle,
+    const documentation = await createDocumentationHandler({ listPlugins: catalog.listDocumentation, origin: config.origin })
+    host = await createHost({ webRoot, pluginAssets: catalog.handle, devPlugins: development?.handle, documentation,
       browserOrigin: config.origin, trustedProxyToken, allowLoopbackSecureContext: loopbackCache,
       pluginState, inbox: { forPlugin(id) {
         if (!inbox) throw new Error('Platform inbox is unavailable')

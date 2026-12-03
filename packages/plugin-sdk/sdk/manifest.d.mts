@@ -19,6 +19,11 @@ export interface PluginConfigSchema {
   readonly required?: readonly string[]
 }
 
+export interface PluginDocumentation {
+  readonly title: string
+  readonly pages: readonly { readonly path: string; readonly title: string }[]
+}
+
 export interface PluginManifestInput {
   readonly id: string
   readonly version: string
@@ -34,6 +39,7 @@ export interface PluginManifestInput {
   readonly requires?: Readonly<Record<string, string>>
   readonly provides?: Readonly<Record<string, string>>
   readonly configSchema?: PluginConfigSchema
+  readonly documentation?: PluginDocumentation
 }
 
 export interface PluginManifest extends PluginManifestInput {
@@ -48,4 +54,6 @@ export interface PluginManifest extends PluginManifestInput {
 }
 
 export function validateManifest(input: unknown): PluginManifest
+export function validateDocumentation(input: unknown): PluginDocumentation
+export function declaredPackageFiles(manifest: Pick<PluginManifest, 'entries' | 'documentation'>): string[]
 export function assertServiceRequirements(manifest: PluginManifest, availableServices?: Readonly<Record<string, string>>): void

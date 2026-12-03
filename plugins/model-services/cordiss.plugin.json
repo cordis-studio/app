@@ -1,7 +1,20 @@
 {
   "id": "model-services",
-  "version": "1.12.3",
+  "version": "1.12.4",
   "sdkVersion": "1.0.0",
+  "documentation": {
+    "title": "模型服务",
+    "pages": [
+      {
+        "path": "guide.md",
+        "title": "连接模型网关"
+      },
+      {
+        "path": "SKILL.md",
+        "title": "为客户端配置模型服务"
+      }
+    ]
+  },
   "entries": {
     "backend": "dist/backend.mjs",
     "browser": "dist/browser.mjs",

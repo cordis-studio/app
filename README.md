@@ -4,6 +4,8 @@ CordisS 是本地运行的插件化自托管平台。后端和浏览器使用独
 
 Linux 与 NAS 的原生和容器部署方式见 [Linux 部署说明](docs/linux-deployment.md)。
 
+在运行中的 CordisS 打开 `/docs/` 浏览服务文档。可把同站点的 `/docs/raw/` 直接发给 agent，按服务读取文档、接口说明和 Skill 原文。程序也可以从 `/docs/index.json` 取得所有已发布资料的链接。插件的登记方式见站内「平台接入 → 为服务登记文档」或[仓库中的接入说明](src/handbook/publishing.md)。
+
 ## 启动与创建账号
 
 ```sh

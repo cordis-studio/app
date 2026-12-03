@@ -17,6 +17,7 @@
     "cordiss-identity-init": "./bin/init.js"
   },
   "files": [
+    "handbook",
     "src",
     "bin/init.js",
     "browser.js",

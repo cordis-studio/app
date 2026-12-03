@@ -1,7 +1,16 @@
 {
   "id": "file-checksum",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "sdkVersion": "1.0.0",
+  "documentation": {
+    "title": "文件校验",
+    "pages": [
+      {
+        "path": "guide.md",
+        "title": "核对文件摘要"
+      }
+    ]
+  },
   "entries": {
     "browser": "dist/browser.mjs",
     "styles": ["dist/style.css"]

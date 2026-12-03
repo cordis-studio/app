@@ -35,6 +35,10 @@ export interface LocalPluginCatalog {
   handle(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean>
   list(): readonly InstalledBrowserPlugin[]
   listActiveManifests(): readonly PluginManifest[]
+  listDocumentation(): readonly {
+    readonly id: string; readonly version: string; readonly title: string
+    readonly pages: readonly { readonly path: string; readonly title: string; readonly content: string }[]
+  }[]
   dispose(): Promise<void>
 }
 

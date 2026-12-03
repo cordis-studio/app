@@ -1,7 +1,16 @@
 {
   "id": "media-subscriptions",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "sdkVersion": "1.0.0",
+  "documentation": {
+    "title": "影音订阅",
+    "pages": [
+      {
+        "path": "guide.md",
+        "title": "浏览订阅的影音来源"
+      }
+    ]
+  },
   "entries": { "backend": "dist/backend.mjs", "browser": "dist/browser.mjs", "styles": ["dist/style.css"] },
   "permissions": ["storage:access"],
   "provides": { "media-sources": "1.0.0" },
