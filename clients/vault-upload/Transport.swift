@@ -26,6 +26,7 @@ final class NetworkPolicy: NSObject, URLSessionTaskDelegate {
 }
 @MainActor final class Account {
     private let session: URLSession
+    private let healthSession: URLSession
     private var cookie: String?
     private(set) var owner: String?
     private(set) var generation = UUID()
@@ -35,6 +36,10 @@ final class NetworkPolicy: NSObject, URLSessionTaskDelegate {
         config.httpShouldSetCookies = false; config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.connectionProxyDictionary = ["HTTPEnable": false, "HTTPSEnable": false, "SOCKSEnable": false, "ProxyAutoConfigEnable": false]
         session = URLSession(configuration: config, delegate: NetworkPolicy(), delegateQueue: nil)
+        // The first LAN connection can wait for the owner's macOS privacy prompt.
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForResource = 35
+        healthSession = URLSession(configuration: config, delegate: NetworkPolicy(), delegateQueue: nil)
     }
     private func send(_ path: String, _ payload: JSON?, useCookie: Bool) async throws -> (JSON, HTTPURLResponse) {
         var request = URLRequest(url: dropOrigin.appendingPathComponent(path))
@@ -45,7 +50,21 @@ final class NetworkPolicy: NSObject, URLSessionTaskDelegate {
             request.setValue(dropOrigin.absoluteString, forHTTPHeaderField: "Origin")
         }
         if useCookie, let cookie { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            let transport = path == "v1/status" ? healthSession : session
+            (data, response) = try await transport.data(for: request)
+        } catch let error as URLError {
+            switch error.code {
+            case .notConnectedToInternet, .timedOut, .cannotConnectToHost, .cannotFindHost:
+                throw DropError("network_unavailable")
+            case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+                throw DropError("tls_failed")
+            default: throw DropError("connection_failed")
+            }
+        }
         guard let http = response as? HTTPURLResponse, http.url == request.url else { throw DropError("connection_failed") }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 || http.statusCode == 403 { throw DropError("account_denied") }

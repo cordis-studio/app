@@ -32,6 +32,8 @@ def build(app, origin, ca_der=b'', *, fixture=None):
     (resources/'engine.html').write_text('<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;"><title>CordisS</title>')
     (app/'Contents/Info.plist').write_bytes(plistlib.dumps({
         'CFBundleIdentifier': service, 'CFBundleName': 'CordisS Vault Upload', 'CFBundleExecutable': EXE,
+        'CFBundleDisplayName': 'CordisS Vault Upload',
+        'NSLocalNetworkUsageDescription': '连接你的 CordisS 站点，将你授权的文件加密上传到私密空间。',
         'CFBundleVersion': '1', 'CFBundleShortVersionString': '1.0', 'CFBundlePackageType': 'APPL',
         'LSMinimumSystemVersion': '13.3', 'LSUIElement': True,
     }))
@@ -63,7 +65,7 @@ def build(app, origin, ca_der=b'', *, fixture=None):
 
 def service_plist(app, service):
     return plistlib.dumps({'Label':service,'ProgramArguments':[str(app/'Contents/MacOS'/EXE),'--agent'],
-                           'MachServices':{service:True},'LimitLoadToSessionType':'Aqua',
+                           'AssociatedBundleIdentifiers':[service], 'MachServices':{service:True},'LimitLoadToSessionType':'Aqua',
                            'StandardOutPath':'/dev/null','StandardErrorPath':'/dev/null','Umask':0o077})
 
 def main():
@@ -106,13 +108,17 @@ def main():
         subprocess.run(['launchctl','bootstrap',domain,str(plist)],check=True)
         registered=True
         cli.symlink_to(app/'Contents/MacOS'/EXE)
-        subprocess.run([str(cli),'health'],timeout=35,check=True)
     except BaseException:
         if registered:subprocess.run(['launchctl','bootout',domain+'/'+SERVICE],check=False)
         if cli.is_symlink() and cli.readlink()==app/'Contents/MacOS'/EXE:cli.unlink()
         plist.unlink(missing_ok=True)
         shutil.rmtree(app)
         raise
-    print('Installed',cli)
+    # Preserve the registered app while the owner responds to macOS Local
+    # Network consent. An unavailable NAS can be checked again after setup.
+    print('Installed',cli,flush=True)
+    result=subprocess.run([str(cli),'health'],timeout=60)
+    if result.returncode:
+        raise SystemExit('Installed. Check Local Network permission and NAS connectivity, then run health again.')
 
 if __name__=='__main__':main()

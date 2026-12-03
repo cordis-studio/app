@@ -6,7 +6,7 @@
 python3 clients/vault-upload/install.py --origin https://你的站点:端口 --ca /可信位置/局域网根证书.pem
 ```
 
-使用受系统信任的 HTTPS 站点时可省略 `--ca`。安装器先验证目标的 TLS 身份及健康响应，编译并本机签名 App，把站点和可选的公有 CA 固定在二进制中。助手位于 `~/Applications/CordisS Vault Upload.app`，CLI 链接位于 `~/.local/bin/cordiss-vault-upload`，当前用户的 LaunchAgent 由 launchd 按请求启动。`--build-only /路径/新名称.app` 只构建。当前安装器针对首次安装；升级前由所有者确认在途任务已结束并退出助手，再替换安装。
+使用受系统信任的 HTTPS 站点时可省略 `--ca`。安装器先验证目标的 TLS 身份及健康响应，编译并本机签名 App，把站点和可选的公有 CA 固定在二进制中。助手位于 `~/Applications/CordisS Vault Upload.app`，CLI 链接位于 `~/.local/bin/cordiss-vault-upload`，当前用户的 LaunchAgent 由 launchd 按请求启动。`--build-only /路径/新名称.app` 只构建。首次访问局域网时，请在 macOS 的「本地网络」提示中允许 CordisS Vault Upload 连接站点。如果系统正在等待确认，安装仍然保留，确认后可重试 `health`。当前安装器针对首次安装；升级前由所有者确认在途任务已结束并退出助手，再替换安装。
 
 ## 运行边界
 
