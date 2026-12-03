@@ -3,7 +3,8 @@
   "pages": [
     {
       "path": "guide.md",
-      "title": "备份并恢复个人文件夹"
+      "title": "备份并恢复个人文件夹",
+      "audience": "human"
     }
   ]
 }

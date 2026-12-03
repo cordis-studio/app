@@ -1,5 +1,11 @@
 /* Shared by the public document site and the signed-in workspace. */
 .docs-directory { min-width: 0; }
+.docs-audience { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; margin: 2px 0 8px; background: var(--subtle); border: 1px solid var(--sidebar-border); border-radius: 7px; }
+.docs-audience a { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 5px 2px; min-height: 30px; border-radius: 4px; color: var(--muted); font-size: .85rem; text-decoration: none; }
+.docs-audience a[aria-current] { color: var(--accent); background: var(--selected); font-weight: 650; }
+.docs-audience a:hover { background: var(--hover); }
+.docs-audience a:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.doc-actions .docs-labeled-action, .app-actions .docs-labeled-action { display: inline-flex; align-items: center; gap: 4px; width: auto; padding-inline: 6px; color: var(--accent); white-space: nowrap; text-decoration: none; font-size: .85rem; }
 .docs-search { display: flex; align-items: center; gap: 4px; margin: 2px 0 10px; padding-inline: 8px 3px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--muted); }
 .docs-search:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; }
 .docs-search input { min-width: 0; flex: 1; border: 0; outline: 0; padding: 6px 0; background: transparent; color: var(--foreground); font: inherit; font-size: .875rem; }
@@ -40,6 +46,7 @@
 .docs-results ul { margin: 0; padding: 0; list-style: none; }
 .docs-results a { display: inline-flex; align-items: center; gap: 8px; padding-block: 5px; }
 @media (max-width: 45rem) {
+  .docs-audience a, .app-actions .docs-labeled-action { min-height: 44px; }
   .docs-tree :is(a, summary), .docs-search input, .docs-search button, .doc-action { min-height: 44px; }
   .docs-search button, .doc-action { min-width: 44px; }
 }

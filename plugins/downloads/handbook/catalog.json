@@ -3,7 +3,8 @@
   "pages": [
     {
       "path": "guide.md",
-      "title": "将链接下载到个人文件"
+      "title": "将链接下载到个人文件",
+      "audience": "human"
     }
   ]
 }

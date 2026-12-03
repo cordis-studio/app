@@ -3,7 +3,8 @@
   "pages": [
     {
       "path": "guide.md",
-      "title": "创建个人凭证"
+      "title": "创建个人凭证",
+      "audience": "human"
     }
   ]
 }

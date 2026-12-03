@@ -3,7 +3,13 @@
   "pages": [
     {
       "path": "guide.md",
-      "title": "查看设备和容器"
+      "title": "查看设备和容器",
+      "audience": "human"
+    },
+    {
+      "path": "actions.md",
+      "title": "设备和 Docker 只读接口",
+      "audience": "agent"
     }
   ]
 }

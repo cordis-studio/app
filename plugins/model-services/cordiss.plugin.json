@@ -1,17 +1,24 @@
 {
   "id": "model-services",
-  "version": "1.12.4",
+  "version": "1.12.5",
   "sdkVersion": "1.0.0",
   "documentation": {
     "title": "模型服务",
     "pages": [
       {
         "path": "guide.md",
-        "title": "连接模型网关"
+        "title": "连接模型网关",
+        "audience": "human"
+      },
+      {
+        "path": "api.md",
+        "title": "模型网关 HTTP 接口",
+        "audience": "agent"
       },
       {
         "path": "SKILL.md",
-        "title": "为客户端配置模型服务"
+        "title": "为客户端配置模型服务",
+        "audience": "agent"
       }
     ]
   },

@@ -3,7 +3,13 @@
   "pages": [
     {
       "path": "guide.md",
-      "title": "连接云盘和外部位置"
+      "title": "连接云盘和外部位置",
+      "audience": "human"
+    },
+    {
+      "path": "SKILL.md",
+      "title": "接入并验证云盘位置",
+      "audience": "agent"
     }
   ]
 }

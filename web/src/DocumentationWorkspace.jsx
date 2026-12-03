@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef } from 'react'
 import { CodeXml, Files, ListTree } from 'lucide-react'
-import { selectedDocument, serviceLinks, workspaceDocsHome, workspaceDocsPath } from '../../src/documentation/paths.js'
-import { DocumentResults, DocumentSearch, DocumentTree, documentationLabels } from '../../src/documentation/tree.js'
+import { documentationView, publicationLinks, readerHref, serviceLinks, workspaceDocsHome, workspaceDocsPath } from '../../src/documentation/paths.js'
+import { AudienceSwitch, DocumentResults, DocumentSearch, DocumentTree, documentationLabels } from '../../src/documentation/tree.js'
 import { useTranslation } from './i18n.js'
 import { useRevalidatedResource } from './use-revalidated-resource.js'
 import { isWorkspacePath } from './workspace-routes.js'
@@ -18,14 +18,15 @@ export function useDocumentation(navigation) {
   const { t, locale } = useTranslation()
   const active = workspaceDocsPath.test(navigation.pathname)
   const home = navigation.pathname.replace(/\/$/, '') === '/app/docs'
-  const query = home ? (new URLSearchParams(navigation.search).get('q') ?? '').trim().slice(0, 200) : ''
+  const params = new URLSearchParams(navigation.search)
+  const query = home ? (params.get('q') ?? '').trim().slice(0, 200) : ''
   const read = useCallback(async signal => {
     const response = await getPublicResource('/docs/index.json' + (query ? '?' + new URLSearchParams({ q: query }) : ''), signal)
     return (await response.json()).services
   }, [query])
   const { state, refresh } = useRevalidatedResource(active ? read : null, 60_000, { keepLastValue: true })
-  const services = state.value ?? []
-  return { active, services, selected: selectedDocument(services, navigation.pathname, Boolean(query)), state, refresh, query,
+  const view = documentationView(state.value ?? [], navigation.pathname, params.get('audience'), Boolean(query))
+  return { active, ...view, state, refresh, query,
     labels: documentationLabels(locale), loading: t('status.loading') }
 }
 
@@ -37,15 +38,16 @@ export function PublicDocumentationRedirect({ pathname, search, hash }) {
 }
 
 export function DocumentationDirectory({ docs, navigation, onNavigate, onChoose }) {
-  const { labels, selected, services, query } = docs
+  const { labels, selected, services, audience, scope, query } = docs
   const tree = useRef(null)
   useEffect(() => {
     const current = tree.current?.querySelector('a[aria-current="page"]')
     for (let branch = current?.closest('details'); branch; branch = branch.parentElement?.closest('details')) branch.open = true
   }, [selected.service?.id, selected.page?.path])
   return <div className="docs-directory" ref={tree}>
-    <DocumentSearch query={query} labels={labels} workspace onSearch={q => {
-      navigation.navigate(workspaceDocsHome + (q ? '?' + new URLSearchParams({ q }) : ''))
+    <AudienceSwitch audience={audience} scope={scope} pathname={navigation.pathname} query={query} labels={labels} workspace onNavigate={navigation.follow} />
+    <DocumentSearch query={query} audience={audience} labels={labels} workspace onSearch={q => {
+      navigation.navigate(readerHref(workspaceDocsHome, audience, q))
       onChoose()
     }} />
     <DocumentTree services={services} selected={selected} query={query} labels={labels} workspace onNavigate={onNavigate} />
@@ -53,12 +55,13 @@ export function DocumentationDirectory({ docs, navigation, onNavigate, onChoose 
 }
 
 export function DocumentationTools({ docs }) {
-  const { selected: { service, page }, labels } = docs
-  const raw = page && serviceLinks(service.id).raw + page.path
-  const action = (href, label, Icon) => <Button asChild variant="ghost" size="icon" className="toolbar-button">
-    <a href={href} target="_blank" rel="noopener" title={label} aria-label={label}><Icon aria-hidden="true" size={20} strokeWidth={1.8} /></a>
+  const { selected: { service, page }, audience, labels } = docs
+  const { raw, directory, index } = publicationLinks(service, page, audience)
+  const isAgent = audience === 'agent'
+  const action = (href, label, Icon, caption) => <Button asChild variant="ghost" size={caption ? 'sm' : 'icon'} className={caption ? 'docs-labeled-action' : 'toolbar-button'}>
+    <a href={href} target="_blank" rel="noopener" title={label} aria-label={label}><Icon aria-hidden="true" size={20} strokeWidth={1.8} />{caption}</a>
   </Button>
-  return <>{raw && action(raw, labels.raw, Files)}{action('/docs/raw/', labels.rawIndex, ListTree)}{action('/docs/index.json', labels.json, CodeXml)}</>
+  return <>{page && action(raw, labels.raw, Files)}{action(directory, isAgent ? labels.agentDirectory : labels.rawIndex, ListTree, isAgent && labels.agentSource)}{action(index, labels.json, CodeXml)}</>
 }
 
 export function DocumentationReader({ docs, navigation, onNavigate }) {

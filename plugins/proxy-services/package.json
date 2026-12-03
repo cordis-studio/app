@@ -1,6 +1,6 @@
 {
   "name": "@personal-platform/proxy-services",
-  "version": "1.10.3-cordiss-google.19",
+  "version": "1.10.3-cordiss-google.20",
   "private": true,
   "type": "module",
   "files": ["handbook", "cordiss.plugin.json", "dist", "LOCAL_PLATFORM.md", "macos-local-proxy.swift"],

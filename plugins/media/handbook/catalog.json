@@ -3,7 +3,8 @@
   "pages": [
     {
       "path": "guide.md",
-      "title": "通过图库浏览相册"
+      "title": "通过图库浏览相册",
+      "audience": "human"
     }
   ]
 }

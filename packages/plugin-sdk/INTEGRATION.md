@@ -240,4 +240,4 @@ Gemini 原生客户端可按相同方式在公共 Bearer 路由显式声明 `goo
 
 ## 发布服务文档与 Skill
 
-插件可在 `cordiss.plugin.json` 的 `documentation` 字段登记包内的公开资料，完整示例见[登记服务文档](../../src/handbook/publishing.md)。安装、更新、启停以及开发热更新使用同一个包快照。启用的插件同时出现在文档站 `/docs/`、纯文本目录 `/docs/raw/` 和机器可读索引 `/docs/index.json`。
+插件在 `cordiss.plugin.json` 的 `documentation.pages[]` 登记公开资料，为每页设置 `audience: "human"` 或 `"agent"`。安装、更新、启停以及热更新使用同一个包快照。网站 `/docs/` 默认展示人看的指南，AI 接入说明和 Skill 发布在 `/docs/ai/` 与 `/docs/ai/index.json`。现有原文 URL 保持稳定，兼容规则和示例见[为服务登记文档](../../src/handbook/publishing.md)。

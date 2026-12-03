@@ -19,7 +19,7 @@ import { WorkspaceBreadcrumbContext, WorkspaceBreadcrumbs } from './components/W
 import WorkspaceFileUploads from './components/WorkspaceFileUploads.jsx'
 import { ToolbarButton } from './components/ToolbarButton.jsx'
 import { DocumentationDirectory, DocumentationReader, DocumentationTools, PublicDocumentationRedirect, useDocumentation } from './DocumentationWorkspace.jsx'
-import { serviceLinks, workspaceDocsHome, workspaceDocsPath } from '../../src/documentation/paths.js'
+import { readerHref, serviceLinks, workspaceDocsHome, workspaceDocsPath } from '../../src/documentation/paths.js'
 import { WorkspaceSortableList } from './components/WorkspaceSortableList.jsx'
 import { DriveLocationAvatar, driveStatusLabel } from './components/DriveLocationAvatar.jsx'
 import { Notification } from './components/Notification.jsx'
@@ -660,8 +660,8 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
     : [{ label: workspaceHeading.label, ...rootProps(explicitRoot) }, ...localTrail]
   const hostLocation = !locationEditorId && !backupFolderId && fileView?.type === 'location' && location
   const pageTrail = docs.active ? [
-    ...(!listOpen || !docs.selected.service && !docs.query ? [{ label: docsEntry.label, href: docsEntry.href }] : []),
-    ...(docs.selected.service ? [{ label: docs.selected.service.title, href: '/app' + serviceLinks(docs.selected.service.id).html }] : []),
+    ...(!listOpen || !docs.selected.service && !docs.query ? [{ label: docsEntry.label, href: readerHref(docsEntry.href, docs.audience) }] : []),
+    ...(docs.selected.service ? [{ label: docs.selected.service.title, href: readerHref('/app' + serviceLinks(docs.selected.service.id).html, docs.audience) }] : []),
     ...(docs.selected.page ? [{ label: docs.selected.page.title }] : docs.query ? [{ label: docs.labels.results }] : []),
   ] : locationEditorId === 'new' ? [{ label: workspaceHeading.label }] :
     [{ label: workspaceHeading.label, title: workspaceHeading.title, ariaLabel: workspaceHeading.ariaLabel,

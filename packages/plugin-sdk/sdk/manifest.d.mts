@@ -21,7 +21,7 @@ export interface PluginConfigSchema {
 
 export interface PluginDocumentation {
   readonly title: string
-  readonly pages: readonly { readonly path: string; readonly title: string }[]
+  readonly pages: readonly { readonly path: string; readonly title: string; readonly audience?: 'human' | 'agent' }[]
 }
 
 export interface PluginManifestInput {

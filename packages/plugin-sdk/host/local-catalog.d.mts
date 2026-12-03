@@ -37,7 +37,7 @@ export interface LocalPluginCatalog {
   listActiveManifests(): readonly PluginManifest[]
   listDocumentation(): readonly {
     readonly id: string; readonly version: string; readonly title: string
-    readonly pages: readonly { readonly path: string; readonly title: string; readonly content: string }[]
+    readonly pages: readonly { readonly path: string; readonly title: string; readonly audience?: 'human' | 'agent'; readonly content: string }[]
   }[]
   dispose(): Promise<void>
 }

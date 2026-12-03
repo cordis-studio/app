@@ -84,11 +84,15 @@ export function validateDocumentation(input) {
   if (!Array.isArray(pages) || !pages.length) throw new TypeError('Expected documentation pages')
   const names = new Set()
   return Object.freeze({ title: documentTitle(title), pages: Object.freeze(pages.map(item => {
-    const page = requireRecord(item, 'documentation page', ['path', 'title'])
+    const page = requireRecord(item, 'documentation page', ['path', 'title', 'audience'])
     const path = requireFile(page.path, 'documentation path')
     if (!/\.(?:md|txt|json)$/.test(path) || names.has(path.toLowerCase())) throw new TypeError('Invalid or repeated documentation path')
+    if (page.audience !== undefined && page.audience !== 'human' && page.audience !== 'agent') {
+      throw new TypeError('Documentation audience must be human or agent')
+    }
     names.add(path.toLowerCase())
-    return Object.freeze({ path, title: documentTitle(page.title) })
+    // Keep old normalized manifests byte-for-byte stable for package revision checks.
+    return Object.freeze({ path, title: documentTitle(page.title), ...(page.audience !== undefined && { audience: page.audience }) })
   })) })
 }
 

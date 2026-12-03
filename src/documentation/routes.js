@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { readBuiltinDocumentation } from './builtins.js'
 import { describe, filterDocumentation, openWorkspaceScript, rawDirectory, renderSite, sortServices } from './site.js'
-import { serviceLinks } from './paths.js'
+import { agentDirectory, agentIndex, forAudience, pageAudience, publicationLinks } from './paths.js'
 
 const plain = 'text/plain; charset=utf-8'
 const html = 'text/html; charset=utf-8'
@@ -47,22 +47,36 @@ export async function createDocumentationHandler({ listPlugins, origin }) {
     if (path === '/docs/site.css') return send(200, 'text/css; charset=utf-8', css)
     const services = sortServices([...builtins, ...listPlugins().filter(plugin => !builtins.some(core => core.id === plugin.id))])
     const route = path.replace(/\/$/, '')
-    const q = new URLSearchParams(request.url.split('?').slice(1).join('?')).get('q')?.trim().slice(0, 200) ?? ''
-    async function servePage(service, page, query, link) {
+    const search = new URLSearchParams(request.url.split('?').slice(1).join('?'))
+    const q = search.get('q')?.trim().slice(0, 200) ?? ''
+    const requestedAudience = search.get('audience') === 'agent' ? 'agent' : 'human'
+    async function servePage(service, page, query) {
       // A signed-in browser can open the same article within the workspace.
       // Plain HTTP readers and script-free browsers receive the full document.
       const inWorkspace = Boolean(request.headers.cookie && !request.headers.authorization && await hasWorkspaceSession?.())
-      return send(200, html, renderSite(services, service, page, query, inWorkspace), {
-        Link: link, Vary: 'Cookie, Authorization', 'Cache-Control': 'private, no-cache',
+      const { raw, index } = publicationLinks(service, page, page ? pageAudience(page) : requestedAudience)
+      const sourceType = page?.path.endsWith('.json') ? 'application/json' : 'text/plain'
+      return send(200, html, renderSite(services, service, page, query, inWorkspace, requestedAudience), {
+        Link: `<${raw}>; rel="alternate"; type="${sourceType}", <${index}>; rel="index"`,
+        Vary: 'Cookie, Authorization', 'Cache-Control': 'private, no-cache',
         'Content-Security-Policy': inWorkspace ? workspacePolicy : policy,
       })
+    }
+    if (route === '/docs/ai' || route.startsWith(agentDirectory)) {
+      const catalog = filterDocumentation(forAudience(services, 'agent'), q)
+      if (route === agentIndex) {
+        return send(200, json, JSON.stringify({ version: 1, audience: 'agent', services: catalog.map(s => describe(s, siteOrigin, true)) }, null, 2) + '\n')
+      }
+      if (route === '/docs/ai') return send(200, plain, rawDirectory(catalog, siteOrigin, { agentOnly: true }))
+      const service = catalog.find(item => item.id === route.slice(agentDirectory.length))
+      return service ? send(200, plain, rawDirectory([service], siteOrigin, { single: true, agentOnly: true })) : send(404, plain, 'Not found\n')
     }
     if (route === '/docs/index.json') {
       return send(200, json, JSON.stringify({ version: 1, services: filterDocumentation(services, q).map(s => describe(s, siteOrigin)) }, null, 2) + '\n')
     }
     if (route === '/docs/raw') return send(200, plain, rawDirectory(services, siteOrigin))
     if (route === '/docs') {
-      return servePage(null, null, q, '</docs/raw/>; rel="alternate"; type="text/plain", </docs/index.json>; rel="index"')
+      return servePage(null, null, q)
     }
 
     const [, , view, id, ...segments] = path.split('/')
@@ -72,7 +86,7 @@ export async function createDocumentationHandler({ listPlugins, origin }) {
     const filename = segments.join('/')
     const page = filename ? service.pages.find(item => item.path === filename) : undefined
     if (filename && !page) return send(404, plain, 'Not found\n')
-    if (view === 'raw') return send(200, page?.path.endsWith('.json') ? json : plain, page ? page.content : rawDirectory([service], siteOrigin, true))
-    return servePage(service, page, '', '<' + serviceLinks(id).raw + filename + '>; rel="alternate"')
+    if (view === 'raw') return send(200, page?.path.endsWith('.json') ? json : plain, page ? page.content : rawDirectory([service], siteOrigin, { single: true }))
+    return servePage(service, page, '')
   }
 }

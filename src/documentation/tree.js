@@ -1,17 +1,19 @@
 import { createElement as h } from 'react'
-import { Braces, ChevronRight, FileCode2, FileText, Folder, Puzzle, Search } from 'lucide-react'
-import { docsHome, serviceLinks, workspaceDocsHome } from './paths.js'
+import { BookOpen, Bot, Braces, ChevronRight, FileCode2, FileText, Folder, Puzzle, Search } from 'lucide-react'
+import { docsHome, pageAudience, readerHref, serviceLinks, workspaceDocsHome } from './paths.js'
 
 export function documentationLabels(locale = 'zh-CN') {
   return locale.startsWith('en') ? {
     title: 'Service documentation', builtin: 'Built-in documentation', plugin: 'Plugin documentation',
     search: 'Search documentation', results: 'Search results', empty: 'No documents found.',
     tree: 'Document tree', raw: 'View source', rawIndex: 'Source directory', json: 'JSON index',
+    audience: 'Choose documentation audience', human: 'User guides', agent: 'AI docs', agentDirectory: 'AI docs and Skills directory', agentSource: 'AI index',
     missing: 'This document is unavailable.', retry: 'Retry',
   } : {
     title: '服务文档', builtin: '内置文档', plugin: '插件文档',
     search: '搜索文档', results: '搜索结果', empty: '没有匹配的文档',
     tree: '文档目录', raw: '查看原文', rawIndex: '原文目录', json: 'JSON 索引',
+    audience: '按读者浏览', human: '使用指南', agent: 'AI 文档', agentDirectory: 'AI 文档和 Skill 原文目录', agentSource: 'AI 目录',
     missing: '这篇文档暂不可用', retry: '重试',
   }
 }
@@ -42,12 +44,25 @@ function pageIcon(page) {
   return page.kind === 'json' ? Braces : FileText
 }
 
-export function DocumentSearch({ query, labels, onSearch, workspace }) {
+export function AudienceSwitch({ audience, scope, pathname, query, labels, workspace = false, onNavigate }) {
+  return h('div', { className: 'docs-audience', role: 'group', 'aria-label': labels.audience },
+    ['human', 'agent'].map(choice => {
+      const current = audience === choice
+      const inService = scope && scope.pages.some(page => pageAudience(page) === choice)
+      const target = (workspace ? '/app' : '') + (inService ? serviceLinks(scope.id).html : docsHome)
+      return h('a', { key: choice, href: readerHref(current ? pathname : target, choice, query),
+        'aria-current': current ? 'true' : undefined, onClick: onNavigate },
+      glyph(choice === 'human' ? BookOpen : Bot), labels[choice])
+    }))
+}
+
+export function DocumentSearch({ query, audience, labels, onSearch, workspace }) {
   return h('form', { className: 'docs-search', action: workspace ? workspaceDocsHome : docsHome, role: 'search',
     onSubmit: onSearch && (event => {
       event.preventDefault()
       onSearch(new FormData(event.currentTarget).get('q')?.trim() ?? '')
     }) },
+    audience === 'agent' && h('input', { type: 'hidden', name: 'audience', value: 'agent' }),
     h('input', { key: query, type: 'search', name: 'q', 'aria-label': labels.search, placeholder: labels.search, defaultValue: query, maxLength: 200 }),
     h('button', { type: 'submit', 'aria-label': labels.search, title: labels.search }, glyph(Search)))
 }

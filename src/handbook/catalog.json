@@ -3,23 +3,33 @@
   "pages": [
     {
       "path": "guide.md",
-      "title": "使用 CordisS"
+      "title": "使用 CordisS",
+      "audience": "human"
     },
     {
       "path": "SKILL.md",
-      "title": "发现服务并接入"
+      "title": "发现服务并接入",
+      "audience": "agent"
     },
     {
       "path": "publishing.md",
-      "title": "为服务登记文档"
+      "title": "为服务登记文档",
+      "audience": "human"
     },
     {
       "path": "health.md",
-      "title": "查看服务健康"
+      "title": "查看服务健康",
+      "audience": "human"
     },
     {
       "path": "inbox.md",
-      "title": "使用站内信"
+      "title": "使用站内信",
+      "audience": "human"
+    },
+    {
+      "path": "actions.md",
+      "title": "平台动作 HTTP 接口",
+      "audience": "agent"
     }
   ]
 }

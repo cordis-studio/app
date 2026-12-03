@@ -2,8 +2,8 @@ import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { CodeXml, Files, ListTree, PanelLeft } from 'lucide-react'
 import { renderArticle } from './article.js'
-import { docsHome, selectedDocument, serviceLinks } from './paths.js'
-import { documentationLabels, DocumentResults, DocumentSearch, DocumentTree } from './tree.js'
+import { agentDirectory, agentIndex, docsHome, documentationView, pageAudience, publicationLinks, readerHref, serviceLinks } from './paths.js'
+import { AudienceSwitch, documentationLabels, DocumentResults, DocumentSearch, DocumentTree } from './tree.js'
 
 const collator = new Intl.Collator('zh-CN', { numeric: true })
 
@@ -28,18 +28,24 @@ export function sortServices(services) {
   })
 }
 
-export function describe(service, origin = '') {
+export function describe(service, origin = '', agentOnly = false) {
   const base = serviceLinks(service.id)
+  const preview = agentOnly || !service.pages.some(page => pageAudience(page) === 'human') ? 'agent' : 'human'
   return { id: service.id, title: service.title, source: service.source === 'builtin' ? 'builtin' : 'plugin', ...(service.version && { version: service.version }),
-    html: origin + base.html, raw: origin + base.raw,
-    pages: service.pages.map(({ path, title }) => ({ path, title, kind: pageKind(path),
-      html: origin + base.html + path, raw: origin + base.raw + path })) }
+    html: origin + readerHref(base.html, preview),
+    raw: origin + (agentOnly ? agentDirectory + service.id + '/' : base.raw),
+    pages: service.pages.map(page => ({ path: page.path, title: page.title, kind: pageKind(page.path), audience: pageAudience(page),
+      html: origin + base.html + page.path, raw: origin + base.raw + page.path })) }
 }
 
-export function rawDirectory(services, origin, single) {
-  const lines = single ? [] : ['# CordisS 服务文档', '', `[JSON 索引](${origin}/docs/index.json)`, '']
+export function rawDirectory(services, origin, { single = false, agentOnly = false } = {}) {
+  const lines = single ? [] : [
+    agentOnly ? '# CordisS AI 文档和 Skill' : '# CordisS 服务文档', '',
+    `[JSON 索引](${origin}${agentOnly ? agentIndex : '/docs/index.json'})`, '',
+  ]
+  if (!single && !agentOnly) lines.push(`[AI 文档和 Skill 目录](${origin}${agentDirectory})`, '')
   for (const service of services) {
-    const { title, raw, pages } = describe(service, origin)
+    const { title, raw, pages } = describe(service, origin, agentOnly)
     lines.push(single ? '# ' + plainLabel(title) : `## [${plainLabel(title)}](${raw})`, '')
     for (const page of pages) lines.push(`- [${plainLabel(page.title)}](${page.raw}) · ${kindLabel(page.path)}`)
     lines.push('')
@@ -60,26 +66,29 @@ export function filterDocumentation(services, query) {
 
 export const openWorkspaceScript = "location.replace('/app'+location.pathname+location.search+location.hash)"
 
-export function renderSite(services, service, page, query, inWorkspace = false) {
+export function renderSite(services, service, page, query, inWorkspace = false, requestedAudience) {
   const labels = documentationLabels()
   const base = service && serviceLinks(service.id)
   const path = base ? base.html + (page?.path ?? '') : docsHome
-  const filtered = filterDocumentation(services, query)
-  const catalog = filtered.map(s => describe(s))
-  const selected = selectedDocument(services, path, Boolean(query))
+  const view = documentationView(services, path, requestedAudience, Boolean(query))
+  const { selected, audience } = view
+  const catalog = filterDocumentation(view.services, query).map(s => describe(s))
+  const isAgent = audience === 'agent'
+  const { raw, directory: directoryLink, index: indexLink } = publicationLinks(service, page, audience)
   const title = selected.page?.title || (query ? labels.results : labels.title)
   const currentRaw = selected.page && serviceLinks(selected.service.id).raw + selected.page.path
-  const raw = base ? base.raw + (page?.path ?? '') : '/docs/raw/'
   const icon = (Icon, size = 18) => h(Icon, { size, strokeWidth: 1.75, 'aria-hidden': true })
-  const action = (href, label, Icon) => h('a', { href, 'aria-label': label, title: label, className: 'doc-action' }, icon(Icon))
+  const action = (href, label, Icon, caption) => h('a', { href, 'aria-label': label, title: label, className: caption ? 'doc-action docs-labeled-action' : 'doc-action' }, icon(Icon), caption)
   const tree = h('nav', { className: 'docs-directory', id: 'docs-public-directory', 'aria-label': labels.tree },
-    h(DocumentSearch, { query, labels }), h(DocumentTree, { services: catalog, selected, query, labels }))
+    h(AudienceSwitch, { audience, scope: view.scope, pathname: path, query, labels }),
+    h(DocumentSearch, { query, audience, labels }), h(DocumentTree, { services: catalog, selected, query, labels }))
   const crumbs = h('nav', { className: 'doc-public-crumbs', 'aria-label': '页面路径' },
-    h('a', { href: docsHome }, labels.title),
-    selected.service && h('a', { href: serviceLinks(selected.service.id).html }, selected.service.title),
+    h('a', { href: readerHref(docsHome, audience) }, labels.title),
+    selected.service && h('a', { href: readerHref(serviceLinks(selected.service.id).html, audience) }, selected.service.title),
     h('span', { 'aria-current': 'page' }, title))
-  const content = query ? h(DocumentResults, { services: catalog, labels }) : selected.page &&
-    h('article', { className: 'docs-article', dangerouslySetInnerHTML: { __html: renderArticle(selected.service.id, selected.page) } })
+  const content = query ? h(DocumentResults, { services: catalog, labels }) : selected.page
+    ? h('article', { className: 'docs-article', dangerouslySetInnerHTML: { __html: renderArticle(selected.service.id, selected.page) } })
+    : h('p', { role: 'status' }, labels.empty)
   const document = h('html', { lang: 'zh-CN' },
     h('head', null,
       h('meta', { charSet: 'utf-8' }),
@@ -89,7 +98,7 @@ export function renderSite(services, service, page, query, inWorkspace = false) 
       h('link', { rel: 'stylesheet', href: '/docs/site.css' }),
       inWorkspace && h('script', null, openWorkspaceScript),
       h('link', { rel: 'alternate', type: page?.path.endsWith('.json') ? 'application/json' : 'text/plain', href: raw }),
-      h('link', { rel: 'index', type: 'application/json', href: '/docs/index.json' })),
+      h('link', { rel: 'index', type: 'application/json', href: indexLink })),
     h('body', { className: 'doc-public' },
       h('a', { className: 'doc-skip', href: '#content' }, '跳到正文'),
       h('aside', { className: 'doc-public-sidebar' },
@@ -99,8 +108,8 @@ export function renderSite(services, service, page, query, inWorkspace = false) 
       h('header', { className: 'doc-public-toolbar' }, crumbs,
         h('div', { className: 'doc-actions' },
           currentRaw && action(currentRaw, labels.raw, Files),
-          action('/docs/raw/', labels.rawIndex, ListTree),
-          action('/docs/index.json', labels.json, CodeXml))),
+          action(directoryLink, isAgent ? labels.agentDirectory : labels.rawIndex, ListTree, isAgent && labels.agentSource),
+          action(indexLink, labels.json, CodeXml))),
       h('main', { id: 'content', tabIndex: -1 }, content)))
   return '<!doctype html>\n' + renderToStaticMarkup(document)
 }
