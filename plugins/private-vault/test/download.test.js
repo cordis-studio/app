@@ -4,7 +4,7 @@ import test from 'node:test'
 import { CHUNK_BYTES, createVaultClient, MAX_FILE_BYTES } from '../client.js'
 import { createMemoryVaultStorage } from '../demo-storage.js'
 import { createVaultActionHandler } from '../server.js'
-import { BrowserDownloadLimit, saveDownload } from '../vault-page.js'
+import { saveDownload } from '../vault-page.js'
 
 const signal = () => new AbortController().signal
 const deferred = () => {
@@ -156,7 +156,7 @@ test('resources that arrive after cancellation are disposed without reading plai
   }
 })
 
-test('Blob fallback preserves bytes only after verification and rejects files over 64 MiB before reading', async t => {
+test('Blob fallback preserves bytes only after verification and discards truncated streams', async t => {
   picker(t, undefined)
   const bytes = new Uint8Array([1, 7, 24, 255])
   let result
@@ -164,23 +164,21 @@ test('Blob fallback preserves bytes only after verification and rejects files ov
     fakeFile(4), 'x', signal(), blob => { result = blob })
   assert.deepEqual(new Uint8Array(await result.arrayBuffer()), new Uint8Array([1, 7, 24, 255]))
   assert.deepEqual(bytes, new Uint8Array(4))
-  await assert.rejects(saveDownload({ download() { assert.fail('oversized Blob must not be read') } },
-    fakeFile(64 * 1024 ** 2 + 1), 'x', signal(), () => {}), BrowserDownloadLimit)
   let published = false
   await assert.rejects(saveDownload({ async download() { return new ReadableStream({ start(c) { c.close() } }) } },
     fakeFile(1), 'x', signal(), () => { published = true }), { code: 'integrity' })
   assert.equal(published, false)
 })
 
-test('the Blob fallback accepts the exact 64 MiB boundary and an empty file', async t => {
+test('the Blob fallback accepts files beyond the former 64 MiB boundary and empty files', async t => {
   picker(t, undefined)
-  for (const size of [0, 64 * 1024 ** 2]) {
+  for (const size of [0, 64 * 1024 ** 2 + 2]) {
     let result
     await saveDownload(syntheticLayer(size), fakeFile(size), 'x', signal(), blob => { result = blob })
     assert.equal(result.size, size)
     if (size) {
       assert.deepEqual(new Uint8Array(await result.slice(0, 2).arrayBuffer()), new Uint8Array([1, 1]))
-      assert.deepEqual(new Uint8Array(await result.slice(size - 2).arrayBuffer()), new Uint8Array([64, 64]))
+      assert.deepEqual(new Uint8Array(await result.slice(size - 2).arrayBuffer()), new Uint8Array([65, 65]))
     }
   }
 })

@@ -5,6 +5,11 @@
       "path": "guide.md",
       "title": "打开和锁定私密空间",
       "audience": "human"
+    },
+    {
+      "path": "SKILL.md",
+      "title": "用限时授权上传到私密空间",
+      "audience": "agent"
     }
   ]
 }

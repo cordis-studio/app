@@ -307,6 +307,12 @@ test('legacy encrypted files keep their identities, bytes and root names after p
   assert.equal(rootUpload.parentId, null)
   assert.equal((await reopened.list()).filter(item => item.name === 'same.txt').length, 3)
   await reopened.remove(directory.id)
+  // A v3 index can contain both old random chunk IDs and a newly derived file.
+  const mixed = await storedIndex()
+  assert.equal(mixed.version, 3)
+  assert.deepEqual(mixed.entries.slice(0, legacy.length), legacy.map(item => ({ ...item, kind: 'file', parentId: null })))
+  assert.equal(await downloadText(reopened, rootUpload.id), 'legacy API still allows file duplicates')
+  await reopened.remove(rootUpload.id)
   const flatIndex = await storedIndex()
   assert.equal(flatIndex.version, 1)
   assert.deepEqual(flatIndex.files.slice(0, legacy.length), legacy)

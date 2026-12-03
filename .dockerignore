@@ -11,6 +11,7 @@ dist*
 
 # Runtime images do not contain local release tooling, tests, or demo hosts.
 scripts/cordiss-release
+clients/vault-upload
 scripts/verify-*
 !scripts/verify-google-only-release.mjs
 scripts/test-*

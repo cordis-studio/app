@@ -102,7 +102,7 @@ async function fixture(t, options = {}) {
   assert.equal(routes.get('POST ' + snapshotRoute).settings.body, undefined)
   assert.equal(routes.get('POST ' + trashRoute).settings.body, 'json')
   const transfer = {
-    layer, signal: controller.signal, largeFileDownloadAvailable: true,
+    layer, signal: controller.signal,
     async checkAuthorization() {
       if (current.kind !== 'user' || current.id !== 'alice' || current.credential?.kind !== 'session' ||
           !permissions.every(permission => current.permissions.includes(permission))) throw new Error('revoked')
@@ -201,26 +201,30 @@ test('moves a selected empty directory without attempting any file download', as
   assert.equal((await f.trash())[0].id, entry.id)
 })
 
-test('rejects a file above the vault limit before opening its stream or submitting trash', async t => {
+test('rejects an unrepresentable file size before opening its stream or submitting trash', async t => {
   const f = await fixture(t)
   const entry = await f.write('oversized.bin', '')
-  const oversized = { ...entry, size: 4 * 1024 ** 3 + 1 }
+  const oversized = { ...entry, size: Number.MAX_SAFE_INTEGER + 1 }
+  let opened = false
   await assert.rejects(moveIntoVault({ ...f.transfer, context: context(oversized),
     createSnapshot: async () => ({ authorization: 'locked-v1', snapshot: 'a'.repeat(43), entry: oversized }),
-    download() { assert.fail('An oversized file must not be read') },
-  }), { code: 'limit' })
+    download() { opened = true; throw new Error('unexpected read') },
+  }), { code: 'unsupported' })
+  assert.equal(opened, false)
   assert.deepEqual(await f.trash(), [])
   assert.equal((await f.roots())[0].id, entry.id)
 })
 
-test('retains a large source if the browser cannot save it from the vault', async t => {
+test('starts reading files above 4 GiB and retains the source when the stream ends early', async t => {
   const f = await fixture(t)
   const entry = await f.write('large-video.mp4', '')
-  const large = { ...entry, size: 64 * 1024 ** 2 + 1 }
-  await assert.rejects(moveIntoVault({ ...f.transfer, context: context(large), largeFileDownloadAvailable: false,
+  const large = { ...entry, size: 4 * 1024 ** 3 + 1 }
+  let opened = false
+  await assert.rejects(moveIntoVault({ ...f.transfer, context: context(large),
     createSnapshot: async () => ({ authorization: 'locked-v1', snapshot: 'a'.repeat(43), entry: large }),
-    download() { assert.fail('An inaccessible large file must not be read') },
-  }), { code: 'downloadLimit' })
+    download() { opened = true; return new Response(new Uint8Array(3)).body },
+  }), { code: 'changed' })
+  assert.equal(opened, true)
   assert.deepEqual(await f.trash(), [])
   assert.equal((await f.roots())[0].id, entry.id)
 })
