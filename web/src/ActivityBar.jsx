@@ -62,8 +62,13 @@ function DestinationLink({ entry, selected, className, onNavigate, onClick, show
   )
 }
 
-function FooterAction({ entry, compact, navigate, activeHref, onChoose }) {
+function FooterAction({ entry, compact, navigate, activeHref, onChoose, onNavigate }) {
   const Icon = entry.icon ?? Puzzle
+  if (entry.href && !entry.onActivate) return <ActivityTooltip label={entry.label} disabled={compact}>
+    <DestinationLink entry={entry} selected={entry.href === activeHref}
+      className={compact ? 'activity-option-link' : 'activity-tool'} showLabel={compact}
+      onNavigate={event => { onNavigate(event); onChoose?.() }} />
+  </ActivityTooltip>
   async function activate() {
     onChoose?.()
     try {
@@ -593,7 +598,7 @@ export default function ActivityBar({ destinations, activeHref, settings, footer
                 <DialogTitle>{personalLabel}</DialogTitle>
                 <div>
                   {footerEntries.filter(entry => entry !== personal).map(entry =>
-                    <FooterAction key={entry.key} entry={entry} compact navigate={navigate} activeHref={activeHref} onChoose={() => setOpenPopup(null)} />
+                    <FooterAction key={entry.key} entry={entry} compact navigate={navigate} activeHref={activeHref} onNavigate={onNavigate} onChoose={() => setOpenPopup(null)} />
                   )}
                   <DestinationLink entry={settings} className="activity-option-link" selected={settings.href === activeHref}
                     onNavigate={followFromPopup} showLabel />
@@ -604,7 +609,7 @@ export default function ActivityBar({ destinations, activeHref, settings, footer
           ) : (
             <>
               {renderEntry(settings, false)}
-              {footerEntries.map(entry => <FooterAction key={entry.key} entry={entry} navigate={navigate} activeHref={activeHref} />)}
+              {footerEntries.map(entry => <FooterAction key={entry.key} entry={entry} navigate={navigate} activeHref={activeHref} onNavigate={onNavigate} />)}
             </>
           )}
         </div>

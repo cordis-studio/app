@@ -18,7 +18,8 @@ import PluginManagementPage from './PluginManagementPage.jsx'
 import { WorkspaceBreadcrumbContext, WorkspaceBreadcrumbs } from './components/WorkspaceBreadcrumbs.jsx'
 import WorkspaceFileUploads from './components/WorkspaceFileUploads.jsx'
 import { ToolbarButton } from './components/ToolbarButton.jsx'
-import { Button } from './components/ui/button.jsx'
+import { DocumentationDirectory, DocumentationReader, DocumentationTools, PublicDocumentationRedirect, useDocumentation } from './DocumentationWorkspace.jsx'
+import { serviceLinks, workspaceDocsHome, workspaceDocsPath } from '../../src/documentation/paths.js'
 import { WorkspaceSortableList } from './components/WorkspaceSortableList.jsx'
 import { DriveLocationAvatar, driveStatusLabel } from './components/DriveLocationAvatar.jsx'
 import { Notification } from './components/Notification.jsx'
@@ -147,7 +148,7 @@ function WorkspaceList({
   open, compact, resizeProps, onNavigate, onDismiss, secondaryHeading,
   pinnedEntries = [], pinnedLabel, fileDropBridge, onRecentDrop, groupIcon: GroupIcon, extraIcon: ExtraIcon,
   onAddLocation, onEditLocation, onRemoveLocation, onDetailsLocation, onSyncLocation, onRefreshLocation, listSwipeProps,
-  fileOrder, fileOrderReady, onFileOrderChange, pinnedKnownIds, onPinnedOrderMove,
+  fileOrder, fileOrderReady, onFileOrderChange, pinnedKnownIds, onPinnedOrderMove, children,
 }) {
   const { t } = useTranslation()
   const sortHintId = useId()
@@ -186,6 +187,7 @@ function WorkspaceList({
         </div>}
       </div>
       <nav className="list-entries" aria-label={heading.label}>
+        {children}
         {fileOrder && fileOrderReady && <span className="sr-only" id={sortHintId}>{t('navigation.sortRowHint')}</span>}
         {pinnedEntries.length > 0 && (
           <div className="settings-navigation-group" role="group" aria-label={pinnedLabel}>
@@ -250,7 +252,7 @@ function publicProfileId(pathname) {
 
 export default function App({ dashboard, activity, installation, platform }) {
   const session = platform.useSession()
-  const { pathname } = useLocation()
+  const { pathname, search, hash } = useLocation()
   const subjectId = publicProfileId(pathname)
   if (subjectId && platform.PublicProfilePage) {
     // Discard an owner-only profile view on any uncertain or changed session,
@@ -261,6 +263,7 @@ export default function App({ dashboard, activity, installation, platform }) {
   }
   if (!session.checked) return <SessionChecking />
   if (session.principal?.credential?.kind !== 'session') {
+    if (!session.unavailable && workspaceDocsPath.test(pathname)) return <PublicDocumentationRedirect pathname={pathname} search={search} hash={hash} />
     return <SignInScreen platform={platform} session={session} />
   }
   return (
@@ -291,6 +294,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   const canPrompt = useSyncExternalStore(installation.subscribe, installation.getSnapshot)
   const standalone = useSyncExternalStore(subscribeStandalone, isStandalone)
   const navigation = useWorkspaceNavigation()
+  const docs = useDocumentation(navigation)
   const inbox = useInbox(principal.id)
   const hasUnread = inbox.state.value?.unread > 0
   const isInbox = navigation.hash === inboxHref
@@ -377,7 +381,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   const taskId = taskRouteId(routePath)
   const isTasks = routePath === tasksPath || Boolean(taskId)
   const isGroupDetail = Boolean(groupDetailId(navigation.hash))
-  const sdkPath = inboxPage ? undefined
+  const sdkPath = inboxPage || docs.active ? undefined
     : fileView?.type === 'media' ? '/app/plugins/media' : fileView?.type === 'remote' ? '/app/plugins/external-storage'
     : fileView ? filesPath : isTasks ? tasksPath : personalKeyDetailId(navigation.hash) || personalCredentialDetail(navigation.hash) ? personalPage
       : routePath === '/app/plugins/identity' || isGroupDetail ? identityAdmin : routePath
@@ -480,11 +484,12 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
     (isIdentityAdmin && canManageIdentity)
   const isPluginManager = Boolean(pluginId) || moduleId === 'settings' && entryId === 'plugins'
   const hasWorkspaceToolbar = Boolean(sdkPath) || isSettings || isComposingAnnouncement
-  const showOverview = !inboxPage && !sdkPath && !isSettings
+  const showOverview = !docs.active && !inboxPage && !sdkPath && !isSettings
   const canManageDashboard = mayAccess('dashboard:manage')
   useEffect(() => { if (!showOverview || !canManageDashboard) setEditingDashboard(false) }, [showOverview, canManageDashboard])
   const overview = { id: 'overview', href: '#overview', label: t('navigation.overview'), icon: LayoutGrid }
   const settings = { id: 'settings', href: '#settings', label: t('navigation.settings'), icon: Settings }
+  const docsEntry = { key: 'host/documentation', label: t('navigation.serviceDocs'), href: workspaceDocsHome, icon: BookOpen }
   const inboxEntry = {
     key: 'host/inbox',
     label: t('inbox.title'),
@@ -507,6 +512,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   const isDeviceRoot = Boolean(deviceMenu) && sdkPath === devicePath
   let activeHref
   if (isSettings) activeHref = settings.href
+  else if (docs.active) activeHref = docsEntry.href
   else if (inboxPage) activeHref = inboxHref
   else if (sdkPath) activeHref = '#' + modulePath
   else if (showOverview) activeHref = overview.href
@@ -584,7 +590,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
     currentRemoteView: item.id === fileView.remoteId ? fileView.type : null,
     refreshable: item.id === fileView.remoteId && ['remote', 'remote-tasks', 'remote-details'].includes(fileView.type),
     active: item.id === fileView.remoteId }))] : settingsPanelEntries
-  const hasList = entries.length > 0 || extraEntries.length > 0
+  const hasList = docs.active || entries.length > 0 || extraEntries.length > 0
   const listOpen = hasList && open
   const listControl = useRef(null)
   const historyBackControl = useRef(null)
@@ -601,7 +607,9 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   }, [listOpen, compact])
 
   let heading = isSettings ? settings : { label: t('status.unavailable'), icon: Puzzle }
-  if (isInbox) {
+  if (docs.active) {
+    heading = docsEntry
+  } else if (isInbox) {
     heading = { label: inboxEntry.label, icon: Mail }
   } else if (isComposingAnnouncement) {
     heading = { label: t('inbox.announce'), icon: Megaphone }
@@ -626,7 +634,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
   }
   const pluginList = !fileView && !isSettings && hasList && Boolean(modulePath)
   const parentMenu = pluginList ? pluginMenus.find(entry => entry.href === modulePath && !entry.parentHref) : undefined
-  const useWorkspaceHeading = Boolean(locationEditorId || backupFolderId) || isSettings || isRecent || isTrash || isRemoteTasks || isRemoteDetails || fileView?.type === 'media' || fileView?.type === 'remote' || Boolean(deviceMenu) || pluginList
+  const useWorkspaceHeading = docs.active || Boolean(locationEditorId || backupFolderId) || isSettings || isRecent || isTrash || isRemoteTasks || isRemoteDetails || fileView?.type === 'media' || fileView?.type === 'remote' || Boolean(deviceMenu) || pluginList
   const filesMenu = fileView && pluginMenus.find(entry => entry.href === filesPath && !entry.parentHref)
   const sectionHeading = isSettings ? settings : filesMenu ?? deviceMenu ?? parentMenu ?? heading
   const deviceOverview = isDeviceRoot && entries.find(entry => entry.href === deviceOverviewHref)
@@ -651,7 +659,11 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
       ...(localTrail.length ? localTrail : [{ label: pluginId }])]
     : [{ label: workspaceHeading.label, ...rootProps(explicitRoot) }, ...localTrail]
   const hostLocation = !locationEditorId && !backupFolderId && fileView?.type === 'location' && location
-  const pageTrail = locationEditorId === 'new' ? [{ label: workspaceHeading.label }] :
+  const pageTrail = docs.active ? [
+    ...(!listOpen || !docs.selected.service && !docs.query ? [{ label: docsEntry.label, href: docsEntry.href }] : []),
+    ...(docs.selected.service ? [{ label: docs.selected.service.title, href: '/app' + serviceLinks(docs.selected.service.id).html }] : []),
+    ...(docs.selected.page ? [{ label: docs.selected.page.title }] : docs.query ? [{ label: docs.labels.results }] : []),
+  ] : locationEditorId === 'new' ? [{ label: workspaceHeading.label }] :
     [{ label: workspaceHeading.label, title: workspaceHeading.title, ariaLabel: workspaceHeading.ariaLabel,
       ariaDescribedBy: workspaceHeading.ariaDescribedBy, ...rootProps(rootTarget) }, ...localTrail]
 
@@ -826,7 +838,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
         onNavigationChange={accountAppearance.update}
         activeHref={activeHref}
         settings={settings}
-        footerEntries={[inboxEntry, ...footerEntries]}
+        footerEntries={[inboxEntry, docsEntry, ...footerEntries]}
         compact={compact}
         brandIcon={brandIcon}
         onNavigate={follow}
@@ -867,7 +879,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
           onNavigate={follow}
           onDismiss={toggleList}
           listSwipeProps={listSwipeProps}
-        />
+        >{docs.active && <DocumentationDirectory docs={docs} navigation={navigation} onNavigate={follow} onChoose={closeOnMobile} />}</WorkspaceList>
       )}
       {locationNotice && <Notification>{locationNotice}</Notification>}
       {accountAppearance.failed && (accountAppearance.failed === 'file-order-save' || !isSettings || settingsSection !== 'appearance') && <Notification kind="error">
@@ -908,11 +920,7 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
           {hasWorkspaceToolbar && <div className="app-header-file-tools"
             data-toolbar={hasFileToolbar ? 'files' : sdkPath === '/app/plugins/private-vault' ? 'vault' : 'page'} ref={setFileToolbarSlot} />}
           <div className="app-toolbar app-actions">
-              {showOverview && <Button asChild variant="ghost" size="icon" className="toolbar-button">
-                <a href="/docs/" title={t('navigation.serviceDocs')} aria-label={t('navigation.serviceDocs')}>
-                  <BookOpen aria-hidden="true" size={20} strokeWidth={1.8} />
-                </a>
-              </Button>}
+              {docs.active && <DocumentationTools docs={docs} />}
               {isInbox && (
                 <>
                   {inbox.state.value?.canManage && <ToolbarButton label={t('inbox.announce')} icon={Megaphone}
@@ -968,6 +976,8 @@ function Workspace({ dashboard, activity, installation, platform, principal, ses
           canReadFiles && remoteState.phase === 'ready' && remoteLocation ?
             <CloudLocationTasks key={`${principal.id}:${remoteLocation.id}`} source={remoteLocation} principal={principal} onClose={closeRemoteTasks} /> :
             <p className="dashboard-empty" role="status">{t(remoteState.phase === 'loading' && canReadFiles ? 'status.loading' : 'status.unavailable')}</p>
+        ) : docs.active ? (
+          <DocumentationReader docs={docs} navigation={navigation} onNavigate={follow} />
         ) : inboxPage ? (
           <InboxPage page={inboxPage} inbox={inbox} onPublished={returnToInbox} />
         ) : (isIdentityAdmin && !canManageIdentity) || (isPluginManager && !canManagePlugins) ? (

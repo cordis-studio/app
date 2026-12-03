@@ -434,7 +434,7 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, documentat
       if (typeof authenticate !== 'function') return authorizationUnavailable
       const principal = await authenticate({ request })
       if (!current()) return authorizationUnavailable
-      if (validPrincipal(principal)) onAuthenticated(principal)
+      if (validPrincipal(principal)) onAuthenticated?.(principal)
       return { principal: validPrincipal(principal) ? principal : null, current }
     } catch {
       return authorizationUnavailable
@@ -538,7 +538,13 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, documentat
     const startedMonotonic = process.hrtime.bigint()
     const transport = trustedCacheTransport(request)
     const path = request.url.split('?', 1)[0]
-    if (documentation?.(request, response, path)) return
+    if (documentation && (path === '/docs' || path.startsWith('/docs/'))) {
+      const hasWorkspaceSession = async () => {
+        const access = await authenticateOptional(request)
+        return access.principal?.credential?.kind === 'session'
+      }
+      if (await documentation(request, response, path, hasWorkspaceSession)) return
+    }
     if (serveWeb && loopbackAlias && isWorkspacePagePath(path) && request.method === 'GET' && request.headers.host === loopbackAlias) {
       return sendResult(response, httpResponse(302, undefined, { Location: new URL(request.url, canonical).href }))
     }

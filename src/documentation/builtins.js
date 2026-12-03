@@ -24,6 +24,6 @@ export async function readBuiltinDocumentation() {
     const pages = await Promise.all(declaration.pages.map(async page => ({
       ...page, content: await readFile(new URL(page.path, directory), 'utf8'),
     })))
-    return { id, title: declaration.title, pages }
+    return { id, title: declaration.title, source: 'builtin', pages }
   }))
 }

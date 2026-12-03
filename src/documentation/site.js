@@ -1,8 +1,10 @@
-import MarkdownIt from 'markdown-it'
+import { createElement as h } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { CodeXml, Files, ListTree, PanelLeft } from 'lucide-react'
+import { renderArticle } from './article.js'
+import { docsHome, selectedDocument, serviceLinks } from './paths.js'
+import { documentationLabels, DocumentResults, DocumentSearch, DocumentTree } from './tree.js'
 
-const markdown = new MarkdownIt({ html: false })
-const escape = markdown.utils.escapeHtml
-const articles = new WeakMap()
 const collator = new Intl.Collator('zh-CN', { numeric: true })
 
 function plainLabel(text) {
@@ -18,10 +20,6 @@ function kindLabel(path) {
   return { skill: 'Skill', markdown: '文档', json: 'JSON', text: '纯文本' }[pageKind(path)]
 }
 
-export function serviceLinks(id) {
-  return { html: `/docs/services/${id}/`, raw: `/docs/raw/${id}/` }
-}
-
 export function sortServices(services) {
   return services.slice().sort((a, b) => {
     if (a.id === 'platform') return -1
@@ -32,7 +30,7 @@ export function sortServices(services) {
 
 export function describe(service, origin = '') {
   const base = serviceLinks(service.id)
-  return { id: service.id, title: service.title, ...(service.version && { version: service.version }),
+  return { id: service.id, title: service.title, source: service.source === 'builtin' ? 'builtin' : 'plugin', ...(service.version && { version: service.version }),
     html: origin + base.html, raw: origin + base.raw,
     pages: service.pages.map(({ path, title }) => ({ path, title, kind: pageKind(path),
       html: origin + base.html + path, raw: origin + base.raw + path })) }
@@ -49,108 +47,60 @@ export function rawDirectory(services, origin, single) {
   return lines.join('\n') + '\n'
 }
 
-function renderArticle(page) {
-  const saved = articles.get(page)
-  if (saved) return saved
-  let content
-  if (page.path.endsWith('.md')) {
-    // Skill manifests keep the original YAML in the raw resource. Browsers
-    // display the instructions, with the document title supplied by the page.
-    const source = page.content.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
-    const env = {}
-    const tokens = markdown.parse(source, env)
-    // Use a source heading as the article title when present. Preserve its text.
-    if (tokens[0]?.type !== 'heading_open' || tokens[0].tag !== 'h1') {
-      content = '<h1>' + escape(page.title) + '</h1>'
-    } else content = ''
-    const ids = new Map()
-    for (let i = 0; i < tokens.length; i++) {
-      if (tokens[i].type !== 'heading_open') continue
-      const base = (tokens[i + 1]?.content ?? '').toLowerCase().trim().replace(/[^\p{L}\p{N}_\s-]/gu, '').replace(/\s+/g, '-')
-      if (!base) continue
-      const count = ids.get(base) ?? 0
-      ids.set(base, count + 1)
-      tokens[i].attrSet('id', count ? base + '-' + count : base)
-    }
-    content += markdown.renderer.render(tokens, markdown.options, env)
-  } else {
-    content = '<h1>' + escape(page.title) + '</h1><pre><code>' + escape(page.content) + '</code></pre>'
-  }
-  articles.set(page, content)
-  return content
-}
-
-function pageList(service, current) {
-  const base = serviceLinks(service.id).html
-  return '<ul class="pages">' + service.pages.map(page =>
-    `<li><a href="${base}${page.path}"${page === current ? ' aria-current="page"' : ''}><span>${escape(page.title)}</span><small>${kindLabel(page.path)}</small></a></li>`
-  ).join('') + '</ul>'
-}
-
-function serviceCard(service) {
-  return `<section class="card"><h2><a href="${serviceLinks(service.id).html}">${escape(service.title)}</a></h2>${pageList(service)}</section>`
-}
-
-function renderDirectory(services, query) {
+export function filterDocumentation(services, query) {
   const term = query.trim().toLowerCase()
-  const containsTerm = value => value.toLowerCase().includes(term)
-  const matches = []
-  for (const item of services) {
-    const pages = [item.id, item.title].some(containsTerm)
-      ? item.pages
-      : item.pages.filter(page => [page.path, page.title, page.content].some(containsTerm))
-    if (pages.length) matches.push(serviceCard({ ...item, pages }))
-  }
-  return `<div class="intro">
-    <h1>服务文档</h1>
-    <form action="/docs/" role="search">
-      <input type="search" name="q" aria-label="搜索服务和文档" placeholder="搜索服务和文档" value="${escape(query)}">
-      <button type="submit">搜索</button>
-    </form>
-  </div>` + (matches.length ? '<div class="collections">' + matches.join('') + '</div>' : '<p>没有匹配的文档。</p>')
+  if (!term) return services
+  const contains = value => value.toLowerCase().includes(term)
+  return services.flatMap(service => {
+    if (contains(service.title) || contains(service.id)) return [service]
+    const pages = service.pages.filter(page => [page.path, page.title, page.content].some(contains))
+    return pages.length ? [{ ...service, pages }] : []
+  })
 }
 
-export function renderSite(services, service, page, query) {
-  const title = page?.title ?? service?.title ?? '服务文档'
+export const openWorkspaceScript = "location.replace('/app'+location.pathname+location.search+location.hash)"
+
+export function renderSite(services, service, page, query, inWorkspace = false) {
+  const labels = documentationLabels()
   const base = service && serviceLinks(service.id)
+  const path = base ? base.html + (page?.path ?? '') : docsHome
+  const filtered = filterDocumentation(services, query)
+  const catalog = filtered.map(s => describe(s))
+  const selected = selectedDocument(services, path, Boolean(query))
+  const title = selected.page?.title || (query ? labels.results : labels.title)
+  const currentRaw = selected.page && serviceLinks(selected.service.id).raw + selected.page.path
   const raw = base ? base.raw + (page?.path ?? '') : '/docs/raw/'
-  const crumb = service ? '<a href="/docs/">服务文档</a><span aria-hidden="true">/</span>' +
-    (page ? `<a href="${base.html}">${escape(service.title)}</a>` : escape(service.title)) : '服务文档'
-  let body
-  if (page) {
-    body = `<div class="reading">
-      <aside><h2><a href="${base.html}">${escape(service.title)}</a></h2>${pageList(service, page)}</aside>
-      <article>${renderArticle(page)}</article>
-    </div>`
-  } else if (service) {
-    body = `<div class="collection"><h1>${escape(service.title)}</h1>${pageList(service)}</div>`
-  } else {
-    body = renderDirectory(services, query)
-  }
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>${escape(title)} · CordisS</title>
-  <link rel="icon" href="/icons/cordiss-mark-32.png">
-  <link rel="stylesheet" href="/docs/site.css">
-  <link rel="alternate" type="${page?.path.endsWith('.json') ? 'application/json' : 'text/plain'}" href="${raw}">
-  <link rel="index" type="application/json" href="/docs/index.json">
-</head>
-<body>
-  <a class="skip" href="#content">跳到正文</a>
-  <header><div class="bar">
-    <nav aria-label="页面路径">
-      <a class="brand" href="/docs/"><img src="/icons/cordiss-mark-32.png" width="28" height="28" alt="">CordisS</a>
-      <span aria-hidden="true">/</span>${crumb}
-    </nav>
-    <div class="actions">
-      <a href="${raw}">${page ? '查看原文' : '原文目录'}</a>
-      <a href="/docs/index.json" aria-label="JSON 索引">JSON</a>
-    </div>
-  </div></header>
-  <main id="content">${body}</main>
-</body>
-</html>`
+  const icon = (Icon, size = 18) => h(Icon, { size, strokeWidth: 1.75, 'aria-hidden': true })
+  const action = (href, label, Icon) => h('a', { href, 'aria-label': label, title: label, className: 'doc-action' }, icon(Icon))
+  const tree = h('nav', { className: 'docs-directory', id: 'docs-public-directory', 'aria-label': labels.tree },
+    h(DocumentSearch, { query, labels }), h(DocumentTree, { services: catalog, selected, query, labels }))
+  const crumbs = h('nav', { className: 'doc-public-crumbs', 'aria-label': '页面路径' },
+    h('a', { href: docsHome }, labels.title),
+    selected.service && h('a', { href: serviceLinks(selected.service.id).html }, selected.service.title),
+    h('span', { 'aria-current': 'page' }, title))
+  const content = query ? h(DocumentResults, { services: catalog, labels }) : selected.page &&
+    h('article', { className: 'docs-article', dangerouslySetInnerHTML: { __html: renderArticle(selected.service.id, selected.page) } })
+  const document = h('html', { lang: 'zh-CN' },
+    h('head', null,
+      h('meta', { charSet: 'utf-8' }),
+      h('meta', { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' }),
+      h('title', null, (page?.title || service?.title || labels.title) + ' · CordisS'),
+      h('link', { rel: 'icon', href: '/icons/cordiss-mark-32.png' }),
+      h('link', { rel: 'stylesheet', href: '/docs/site.css' }),
+      inWorkspace && h('script', null, openWorkspaceScript),
+      h('link', { rel: 'alternate', type: page?.path.endsWith('.json') ? 'application/json' : 'text/plain', href: raw }),
+      h('link', { rel: 'index', type: 'application/json', href: '/docs/index.json' })),
+    h('body', { className: 'doc-public' },
+      h('a', { className: 'doc-skip', href: '#content' }, '跳到正文'),
+      h('aside', { className: 'doc-public-sidebar' },
+        h('a', { className: 'doc-public-brand', href: docsHome }, h('img', { src: '/icons/cordiss-mark-32.png', width: 26, height: 26, alt: '' }), 'CordisS'),
+        h('input', { className: 'doc-menu-state', type: 'checkbox', id: 'doc-menu', 'aria-label': labels.tree, 'aria-controls': 'docs-public-directory' }),
+        h('label', { className: 'doc-menu-button', htmlFor: 'doc-menu' }, icon(PanelLeft), labels.tree), tree),
+      h('header', { className: 'doc-public-toolbar' }, crumbs,
+        h('div', { className: 'doc-actions' },
+          currentRaw && action(currentRaw, labels.raw, Files),
+          action('/docs/raw/', labels.rawIndex, ListTree),
+          action('/docs/index.json', labels.json, CodeXml))),
+      h('main', { id: 'content', tabIndex: -1 }, content)))
+  return '<!doctype html>\n' + renderToStaticMarkup(document)
 }

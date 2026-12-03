@@ -37,7 +37,8 @@ test('an active plugin publishes the same guide and Skill through HTML and raw H
 
   const directory = await (await get('/docs/index.json')).json()
   const entry = directory.services.find(s => s.id === 'library')
-  assert.ok(directory.services.some(s => s.id === 'storage'))
+  assert.equal(directory.services.find(s => s.id === 'storage').source, 'builtin')
+  assert.equal(entry.source, 'plugin')
   assert.deepEqual(entry.pages[1], { path: 'reading/SKILL.md', title: '查书', kind: 'skill',
     raw: origin + '/docs/raw/library/reading/SKILL.md', html: origin + '/docs/services/library/reading/SKILL.md' })
   const rawPath = new URL(entry.pages[1].raw).pathname
@@ -57,6 +58,9 @@ test('an active plugin publishes the same guide and Skill through HTML and raw H
   assert.match(html, /&lt;em&gt;示例&lt;\/em&gt;/)
   assert.ok(html.includes('href="' + rawPath + '"'))
   assert.ok(!html.includes('name: library-lookup'))
+  assert.ok(html.includes('内置文档') && html.includes('插件文档') && html.includes('reading/SKILL.md'))
+  const result = await (await get('/docs/index.json?q=' + encodeURIComponent('查书'))).json()
+  assert.deepEqual(result.services.map(s => s.id), ['library'])
   assert.ok((await (await get('/docs/?q=' + encodeURIComponent('查书'))).text()).includes(pagePath))
   assert.equal((await get('/docs/raw/library/draft.md')).status, 404)
   assert.equal((await get('/docs/services/library/draft.md')).status, 404)

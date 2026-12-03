@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { workspaceDocsPath } from '../src/documentation/paths.js'
 
 const dist = process.argv[2] ? pathToFileURL(resolve(process.argv[2]) + sep) : new URL('../dist/', import.meta.url)
 
@@ -35,6 +36,7 @@ const worker = `
 const cachePrefix = 'personal-platform-shell-'
 const cacheName = cachePrefix + '${version}'
 const assets = new Set(${JSON.stringify(builtAssets)})
+const workspaceDocsPath = ${workspaceDocsPath}
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
@@ -63,7 +65,7 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url)
   if (request.method !== 'GET' || url.origin !== self.location.origin) return
 
-  if (request.mode === 'navigate' && (url.pathname === '/' || url.pathname === '/index.html' ||
+  if (request.mode === 'navigate' && (url.pathname === '/' || url.pathname === '/index.html' || workspaceDocsPath.test(url.pathname) ||
       /^\\/(?:overview|settings(?:\\/[a-z0-9-]+)*|plugins(?:\\/[a-z0-9-]+)*|app\\/plugins(?:\\/[a-z0-9-]+)*|inbox(?:\\/[a-z0-9-]+)*|profile\\/[a-f0-9-]+)$/i.test(url.pathname) ||
       /^\\/app\\/plugins\\/identity\\/me\\/credentials\\/(?!(?:identity|model-services|proxy-services|platform|cordiss)\\.)(?=[a-z0-9-]{1,63}\\.)[a-z0-9]+(?:-[a-z0-9]+)*\\.(?=[a-z0-9-]{1,63}\\/)[a-z0-9]+(?:-[a-z0-9]+)*\\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(url.pathname) ||
       /^\\/app\\/plugins\\/storage\\/(?:users\\/[a-z0-9][a-z0-9._-]{0,127}|filesystem|remote\\/[a-z][a-z0-9-]{0,39})(?:\\/[^/?#]+)*$/i.test(url.pathname))) {

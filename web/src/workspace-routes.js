@@ -1,3 +1,5 @@
+import { workspaceDocsPath } from '../../src/documentation/paths.js'
+
 const legacyRoute = /^#(?:overview|settings(?:\/[a-z0-9-]+)*|plugins(?:\/[a-z0-9-]+)*|\/[a-z0-9-]+(?:\/[a-z0-9-]+)*)$/i
 const workspaceRoute = /^\/(?:overview|settings(?:\/[a-z0-9-]+)*|plugins(?:\/[a-z0-9-]+)*|app\/plugins(?:\/[a-z0-9-]+)*|inbox(?:\/[a-z0-9-]+)*|profile\/[a-f0-9-]+)$/i
 const storagePath = /^\/app\/plugins\/storage\/(?:users\/[a-z0-9][a-z0-9._-]{0,127}|filesystem|remote\/[a-z][a-z0-9-]{0,39})(?:\/[^/?#]+)*$/i
@@ -18,7 +20,8 @@ export function workspaceLegacyHash(pathname) {
 }
 
 export function isWorkspacePath(pathname) {
-  return pathname === '/' || workspaceRoute.test(pathname) || storagePath.test(pathname) || personalCredentialPath.test(pathname)
+  return pathname === '/' || workspaceRoute.test(pathname) || storagePath.test(pathname) ||
+    personalCredentialPath.test(pathname) || workspaceDocsPath.test(pathname)
 }
 
 function appendSearch(route, search) {

@@ -1,0 +1,46 @@
+/* Shared by the public document site and the signed-in workspace. */
+.docs-directory { min-width: 0; }
+.docs-search { display: flex; align-items: center; gap: 4px; margin: 2px 0 10px; padding-inline: 8px 3px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--muted); }
+.docs-search:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; }
+.docs-search input { min-width: 0; flex: 1; border: 0; outline: 0; padding: 6px 0; background: transparent; color: var(--foreground); font: inherit; font-size: .875rem; }
+.docs-search button, .doc-action { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; }
+.docs-search button:hover, .doc-action:hover { background: var(--hover); color: var(--accent); }
+.docs-tree { min-width: 0; color: var(--muted); font-size: .875rem; line-height: 1.4; }
+.docs-tree :is(ul, li) { margin: 0; padding: 0; list-style: none; }
+.docs-tree summary, .docs-tree a { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 5px; border-radius: 6px; cursor: pointer; text-decoration: none; color: inherit; }
+.docs-tree summary { list-style: none; font-weight: 550; }
+.docs-tree summary::-webkit-details-marker { display: none; }
+.docs-tree summary > svg:first-child { transition: transform .12s; }
+.docs-tree details[open] > summary > svg:first-child { transform: rotate(90deg); }
+.docs-tree svg { flex: none; }
+.docs-tree :is(a, summary) > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.docs-tree summary:hover, .docs-tree a:hover { background: var(--hover); color: var(--foreground); }
+.docs-tree :is(a, summary):focus-visible, .doc-action:focus-visible, .docs-search button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.docs-tree > details + details { margin-top: 10px; }
+.docs-tree-group > summary { font-size: .8rem; font-weight: 650; }
+.docs-tree .docs-tree-children { margin-inline-start: 12px; border-inline-start: 1px solid var(--sidebar-border); padding-inline-start: 6px; }
+.docs-tree a[aria-current="page"] { background: var(--selected); color: var(--accent); font-weight: 650; }
+.docs-article, .docs-results { max-width: 56rem; margin: 0; padding: 4px clamp(0px, 2vw, 24px) 24px 0; color: var(--foreground); line-height: 1.7; overflow-wrap: anywhere; }
+.docs-article h1, .docs-results h1 { margin: 0 0 1em; font-size: 1.36rem; font-weight: 650; line-height: 1.35; }
+.docs-article h2, .docs-results h2 { margin: 1.5em 0 .6em; font-size: 1.1rem; font-weight: 650; }
+.docs-article h3 { margin: 1.3em 0 .4em; font-size: 1rem; font-weight: 650; }
+.docs-article p { margin: .65em 0; }
+.docs-article ul, .docs-article ol { padding-inline-start: 1.6em; margin: .65em 0; }
+.docs-article ul { list-style: disc; }
+.docs-article ol { list-style: decimal; }
+.docs-article li + li { margin-block-start: .35em; }
+.docs-article a, .docs-results a { color: var(--accent); text-decoration: underline; text-underline-offset: .15em; }
+.docs-article code { font: .9em/1.55 ui-monospace, Menlo, monospace; }
+.docs-article :not(pre) > code { background: var(--selected); padding: .04em .25em; border-radius: .25em; }
+.docs-article pre { overflow: auto; padding: 12px 16px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
+.docs-article table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; }
+.docs-article :is(th, td) { padding: 6px 10px; border: 1px solid var(--border); text-align: start; }
+.docs-article blockquote { padding-inline-start: 12px; border-inline-start: 3px solid var(--border); margin-inline: 0; }
+.docs-article img { max-width: 100%; }
+.docs-results ul { margin: 0; padding: 0; list-style: none; }
+.docs-results a { display: inline-flex; align-items: center; gap: 8px; padding-block: 5px; }
+@media (max-width: 45rem) {
+  .docs-tree :is(a, summary), .docs-search input, .docs-search button, .doc-action { min-height: 44px; }
+  .docs-search button, .doc-action { min-width: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .docs-tree summary > svg:first-child { transition: none; } }

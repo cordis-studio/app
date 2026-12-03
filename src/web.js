@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
+import { workspaceDocsPath } from './documentation/paths.js'
 
 const publicFiles = new Map([
   ['/', 'index.html'],
@@ -12,7 +13,8 @@ const publicAsset = /^\/(?:assets|icons)\/(?:[a-z0-9][a-z0-9_.-]*\/)*[a-z0-9][a-
 const workspacePage = /^\/(?:overview|settings(?:\/[a-z0-9-]+)*|plugins(?:\/[a-z0-9-]+)*|app\/plugins(?:\/[a-z0-9-]+)*|inbox(?:\/[a-z0-9-]+)*|profile\/[a-f0-9-]+)$/i
 const storagePage = /^\/app\/plugins\/storage\/(?:users\/[a-z0-9][a-z0-9._-]{0,127}|filesystem|remote\/[a-z][a-z0-9-]{0,39})(?:\/[^/?#]+)*$/i
 const personalCredentialPage = /^\/app\/plugins\/identity\/me\/credentials\/(?!(?:identity|model-services|proxy-services|platform|cordiss)\.)(?=[a-z0-9-]{1,63}\.)[a-z0-9]+(?:-[a-z0-9]+)*\.(?=[a-z0-9-]{1,63}\/)[a-z0-9]+(?:-[a-z0-9]+)*\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
-export const isWorkspacePagePath = path => path === '/' || workspacePage.test(path) || storagePage.test(path) || personalCredentialPage.test(path)
+export const isWorkspacePagePath = path => path === '/' || workspacePage.test(path) || storagePage.test(path) ||
+  personalCredentialPage.test(path) || workspaceDocsPath.test(path)
 const contentTypes = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.js', 'text/javascript; charset=utf-8'],
