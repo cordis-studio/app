@@ -57,7 +57,7 @@ struct GrantForm { let password: String; let seconds: Int }
         ttl.addItems(withObjectValues: ["15m","30m","1h","4h","8h","1d"])
         ttl.isEditable = true; ttl.stringValue = seconds % 60 == 0 ? "\(seconds/60)m" : "\(seconds)s"
         ttl.setAccessibilityLabel("有效期")
-        let detail = "站点：\(origin)\n账号：\(owner)\n请求会话：\(client)\n外层目录：\(folder)\n本次文件：\(name)（\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))）\n此授权仅允许在该目录新增文件。到期只收完已开始的文件。"
+        let detail = "站点：\(origin)\n账号：\(owner)\n请求会话：\(client)\n空间内目录：\(folder)\n本次文件：\(name)（\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))）\n输入目标空间的密码。此授权仅允许在该空间的指定目录新增文件。到期只收完已开始的文件。"
         guard await show("允许此会话上传到私密空间？", detail,
                          [("私密空间密码",password),("有效期（s / m / h / d）",ttl)], "允许新增文件") else { throw DropError("cancelled") }
         return GrantForm(password: password.stringValue, seconds: try ttlSeconds(ttl.stringValue))

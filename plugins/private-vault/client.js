@@ -1,8 +1,9 @@
 import { MAX_OBJECT_BYTES, MAX_REMOVE_IDS, ROOT_ID, decodeBytes, encodeBytes } from './protocol.js'
 import {
   VaultError, createEnvelope, decodeJson, derivedChunkId, encodeJson, fileKey, indexKey, nextHead, openEnvelope,
-  recoverEnvelope, requireVaultCrypto, seal, unseal, validateNewPassword,
+  matchingEnvelope, randomId, recoverEnvelope, requireDifferentPassword, requireVaultCrypto, seal, unseal,
 } from './crypto.js'
+import { createSpaceRoutes } from './space-routes.js'
 import {
   CHUNK_BYTES, DERIVED_CHUNKS, createDirectory, createFile, directoryEntries, indexValue, moveEntries, planImport,
   publicMetadata, readTree, requireEntryName, requireUniqueName, subtree,
@@ -55,13 +56,13 @@ function opaqueVersion(value) {
 export function createVaultClient({ request }) {
   if (typeof request !== 'function') throw new TypeError('A vault request function is required')
 
-  async function call(input, signal) {
+  async function call(input, signal, readKind) {
     // A previously opened transaction must still be abortable if crypto disappears.
     if (input.op !== 'abort') requireVaultCrypto()
     assertActive(signal)
     let result
     try {
-      result = await request(input, { signal })
+      result = await request(input, { signal, readKind })
     } catch (error) {
       assertActive(signal)
       if (error instanceof VaultError) throw error
@@ -77,8 +78,8 @@ export function createVaultClient({ request }) {
     return result
   }
 
-  async function get(id, signal) {
-    const result = await call({ op: 'get', id }, signal)
+  async function get(id, signal, readKind) {
+    const result = await call({ op: 'get', id }, signal, readKind)
     requireVaultCrypto()
     if (result.object === null) return null
     let bytes
@@ -90,11 +91,13 @@ export function createVaultClient({ request }) {
     return { bytes, version: opaqueVersion(result.version) }
   }
 
-  async function existing(id, signal) {
-    const object = await get(id, signal)
+  async function existing(id, signal, readKind) {
+    const object = await get(id, signal, readKind)
     if (!object) throw new VaultError('integrity')
     return object
   }
+
+  const routes = createSpaceRoutes(get)
 
   async function transact(signal, write) {
     const { transaction } = await call({ op: 'begin' }, signal)
@@ -147,7 +150,7 @@ export function createVaultClient({ request }) {
   }
 
   async function readIndex(id, key, signal) {
-    const { bytes, version } = await existing(id, signal)
+    const { bytes, version } = await existing(id, signal, 'index')
     if (bytes.byteLength > MAX_INDEX_BYTES + 28) throw new VaultError('integrity')
     const plaintext = await unseal(key, bytes, 'index', id)
     try {
@@ -351,22 +354,10 @@ export function createVaultClient({ request }) {
 
     if (!isOuter) return Object.freeze(layer)
 
-    async function ensureDifferent(password) {
-      validateNewPassword(password)
-      const previous = await existing(headId, signal)
-      try {
-        await openEnvelope(headId, previous.bytes, password)
-      } catch (error) {
-        if (error?.code === 'credentials') return
-        throw error
-      }
-      throw new VaultError('password_reused')
-    }
-
-    async function child(operation) {
-      const id = await nextHead(activeKeys().master)
+    async function withPeer(operation) {
+      const legacyHead = await nextHead(activeKeys().master)
       assertActive(signal)
-      const result = await operation(id)
+      const result = await operation(legacyHead)
       const opened = result.layer ?? result
       if (signal.aborted) {
         opened.lock()
@@ -381,43 +372,116 @@ export function createVaultClient({ request }) {
         const id = await nextHead(activeKeys().master)
         return Boolean(await get(id, signal))
       },
-      createNext: password => child(async id => {
-        await ensureDifferent(password)
-        return create(id, password, false, signal)
+      createNext: password => withPeer(async legacyHead => {
+        const root = await existing(ROOT_ID, signal)
+        const firstPeer = await get(legacyHead, signal)
+        if (firstPeer) await requireDifferentPassword(legacyHead, firstPeer.bytes, password)
+        const head = firstPeer ? randomId() : legacyHead
+        return create(head, password, false, signal, root.bytes)
       }),
-      unlockNext: password => child(id => unlock(id, password, false, signal)),
-      recoverNext: (code, password) => child(async id => {
-        await ensureDifferent(password)
-        return recover(id, code, password, false, signal)
+      unlockNext: password => withPeer(async legacyHead => {
+        const root = await existing(ROOT_ID, signal)
+        const selected = await routes.resolve(root.bytes, password, 'password', signal)
+        if (selected === ROOT_ID) throw new VaultError('credentials')
+        if (selected) return unlock(selected, password, false, signal)
+
+        // Only the original UI path can discover an unregistered legacy peer.
+        // Register after its own password and encrypted index both authenticate.
+        const object = await get(legacyHead, signal)
+        if (!object) throw new VaultError('credentials')
+        const material = await openEnvelope(legacyHead, object.bytes, password)
+        const opened = await layerSession(legacyHead, material, false, signal)
+        try {
+          const plan = await routes.prepare({ head: legacyHead, root: root.bytes, material, password,
+            previous: object.bytes, envelope: object.bytes, signal })
+          if (plan.additions.length) {
+            try {
+              await transact(signal, async ({ stage, commit }) => {
+                for (const addition of plan.additions) await stage(addition.id, addition.data)
+                await commit(legacyHead, object.version, object.bytes)
+              })
+            } catch (error) {
+              if (!['unavailable', 'conflict'].includes(error.code)) throw error
+              // The existing envelope bytes are unchanged by registration, so
+              // compare the new pointer, not the old head, after a lost response.
+              if (await routes.resolve(root.bytes, password, 'password', signal) !== legacyHead) throw error
+              const current = await existing(legacyHead, signal)
+              if (current.bytes.length !== object.bytes.length || !current.bytes.every((v, i) => v === object.bytes[i])) throw error
+            }
+          }
+          return opened
+        } catch (error) {
+          opened.lock()
+          throw error
+        }
+      }),
+      recoverNext: (code, password) => withPeer(async legacyHead => {
+        const root = await existing(ROOT_ID, signal)
+        const selected = await routes.resolve(root.bytes, code, 'recovery', signal)
+        if (selected === ROOT_ID) throw new VaultError('credentials')
+        return recover(selected ?? legacyHead, code, password, false, signal, root.bytes, legacyHead)
       }),
     })
   }
 
-  async function create(id, password, outer, signal) {
+  async function create(id, password, outer, signal, namespace) {
     requireVaultCrypto()
     const { envelope, recoveryCode, ...material } = await createEnvelope(id, password)
     const index = await writeIndex(material.indexId, await indexKey(material.master, material.indexId), [])
+    const plan = await routes.prepare({ head: id, root: namespace ?? envelope, material, password,
+      recovery: recoveryCode, envelope, signal })
     await transact(signal, async ({ stage, commit }) => {
       await stage(material.indexId, index)
+      for (const addition of plan.additions) await stage(addition.id, addition.data)
       await commitAndConfirm(commit, id, null, envelope, signal)
     })
     return { layer: await layerSession(id, material, outer, signal, false), recoveryCode }
   }
 
-  async function unlock(id, password, outer, signal) {
-    const object = await get(id, signal)
-    if (!object) throw new VaultError('credentials')
-    const material = await openEnvelope(id, object.bytes, password)
+  async function unlock(id, password, outer, signal, object) {
+    const stored = object ?? await get(id, signal, 'head')
+    if (!stored) throw new VaultError('credentials')
+    const material = await openEnvelope(id, stored.bytes, password)
     return layerSession(id, material, outer, signal)
   }
 
-  async function recover(id, recoveryCode, password, outer, signal) {
+  async function unlockSpace(password, { signal } = {}) {
+    const root = await get(ROOT_ID, signal, 'root')
+    if (!root) throw new VaultError('credentials')
+    const head = await routes.resolve(root.bytes, password, 'password', signal)
+    if (head && head !== ROOT_ID) {
+      // Older clients could reset the first space to a peer's password.
+      // Never choose a destination silently when the password is ambiguous.
+      const candidate = await existing(head, signal, 'head')
+      const [peer, first] = await Promise.all([
+        matchingEnvelope(head, candidate.bytes, password),
+        matchingEnvelope(ROOT_ID, root.bytes, password),
+      ])
+      if (peer && first) throw new VaultError('password_reused')
+      if (peer) return layerSession(head, peer, false, signal)
+      if (first) return layerSession(ROOT_ID, first, false, signal)
+      throw new VaultError('credentials')
+    }
+    return unlock(ROOT_ID, password, false, signal, root)
+  }
+
+  async function recover(id, recoveryCode, password, outer, signal, namespace, legacyHead) {
     const object = await get(id, signal)
     if (!object) throw new VaultError('credentials')
     const { envelope, ...material } = await recoverEnvelope(id, object.bytes, recoveryCode, password)
+    const firstPeer = outer ? await nextHead(material.master) : legacyHead
+    if (firstPeer && firstPeer !== id) {
+      const peer = await get(firstPeer, signal)
+      if (peer) await requireDifferentPassword(firstPeer, peer.bytes, password)
+    }
     const layer = await layerSession(id, material, outer, signal)
     try {
-      await transact(signal, ({ commit }) => commitAndConfirm(commit, id, object.version, envelope, signal))
+      const plan = await routes.prepare({ head: id, root: namespace ?? object.bytes, material, password,
+        recovery: recoveryCode, previous: object.bytes, envelope, signal })
+      await transact(signal, async ({ stage, commit }) => {
+        for (const addition of plan.additions) await stage(addition.id, addition.data)
+        await commitAndConfirm(commit, id, object.version, envelope, signal, plan.remove)
+      })
       return layer
     } catch (error) {
       layer.lock()
@@ -430,5 +494,6 @@ export function createVaultClient({ request }) {
     createOuter: password => create(ROOT_ID, password, true),
     unlockOuter: (password, { signal } = {}) => unlock(ROOT_ID, password, true, signal),
     recoverOuter: (code, password) => recover(ROOT_ID, code, password, true),
+    unlockSpace,
   })
 }

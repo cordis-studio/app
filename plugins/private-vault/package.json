@@ -17,6 +17,7 @@
     "protocol.js",
     "client.js",
     "index-tree.js",
+    "space-routes.js",
     "crypto.js",
     "browser.js",
     "file-action-panel.js",

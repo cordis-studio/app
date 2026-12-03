@@ -61,7 +61,7 @@ export function registerVaultFileActions(browser, { ui, icon, useTranslation, pe
       const source = `user/${encodeURIComponent(context.principalId)}/entries`
       let layer
       try {
-        const unlock = client.unlockOuter(password, { signal })
+        const unlock = client.unlockSpace(password, { signal })
         password = ''
         layer = await unlock
         await moveIntoVault({

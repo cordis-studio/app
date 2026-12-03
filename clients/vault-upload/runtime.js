@@ -9,6 +9,7 @@ const known = new Set(['credentials', 'duplicate', 'limit', 'conflict', 'locked'
   'forbidden', 'unavailable', 'folder_missing', 'source_changed', 'crypto_unavailable'])
 function failure(error) {
   const code = error?.code ?? error?.message
+  if (code === 'password_reused') return { ok: false, error: 'ambiguous_password' }
   return { ok: false, error: known.has(code) ? code : 'unavailable' }
 }
 globalThis.vaultDrop = Object.freeze({
@@ -17,13 +18,13 @@ globalThis.vaultDrop = Object.freeze({
     opening.set(key, controller)
     let layer
     try {
-      const client = createVaultClient({ request: async (input, { signal }) => {
+      const client = createVaultClient({ request: async (input, { signal, readKind }) => {
         signal?.throwIfAborted()
-        const result = await bridge({ op: 'object', key, input })
+        const result = await bridge({ op: 'object', key, input, ...(readKind && { readKind }) })
         signal?.throwIfAborted()
         return result
       } })
-      layer = await client.unlockOuter(password, { signal: controller.signal })
+      layer = await client.unlockSpace(password, { signal: controller.signal })
       password = ''
       let parentId = null
       for (const name of folders) {

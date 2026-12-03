@@ -22,6 +22,7 @@ test('signed Mac CLI, secure sheets and encrypted vault preserve upload-only exp
   const root = await realpath(await mkdtemp(join(tmpdir(), 'cordiss-drop-test-')))
   const nonce = randomBytes(16).toString('hex'), user = 'fixture-upload-owner'
   const accountPassword = randomBytes(22).toString('hex'), vaultPassword = randomBytes(22).toString('hex')
+  const peerPassword = randomBytes(22).toString('hex')
   const exe = join(root,'Fixture.app/Contents/MacOS/CordisSVaultUpload'), dataDirectory = join(root, 'data')
   let app, layer, hold, staged, stageCount = 0
   const proxy = createServer(async (req, res) => {
@@ -29,7 +30,7 @@ test('signed Mac CLI, secure sheets and encrypted vault preserve upload-only exp
       const chunks = []
       for await (const chunk of req) chunks.push(chunk)
       const body = Buffer.concat(chunks)
-      assert.ok(!body.includes(vaultPassword), 'the vault password must never reach the NAS')
+      assert.ok(!body.includes(vaultPassword) && !body.includes(peerPassword), 'the vault password must never reach the NAS')
       if (req.url.endsWith('/objects')) {
         const op = JSON.parse(body).op
         if (op === 'stage') { stageCount++; staged?.resolve(); if (hold) await hold.promise }
@@ -42,7 +43,7 @@ test('signed Mac CLI, secure sheets and encrypted vault preserve upload-only exp
   })
   await new Promise(resolve => proxy.listen(0,'127.0.0.1',resolve))
   const origin = 'http://127.0.0.1:' + proxy.address().port
-  await writeFile(join(root,'fixture.json'),JSON.stringify({dir:root,nonce,origin,user,accountPassword,vaultPassword}),{mode:0o600})
+  await writeFile(join(root,'fixture.json'),JSON.stringify({dir:root,nonce,origin,user,accountPassword,vaultPassword,peerPassword}),{mode:0o600})
   await writeFile(join(root,'prompts'),'')
   const choice = value => writeFile(join(root,'choice'),value)
   const prompts = async () => (await readFile(join(root,'prompts'),'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse)
@@ -66,6 +67,8 @@ test('signed Mac CLI, secure sheets and encrypted vault preserve upload-only exp
   layer=(await client.createOuter(vaultPassword)).layer
   const folder=(await layer.mkdir('收件箱',null)).id
   await layer.mkdir('其他',null)
+  const peer=(await layer.createNext(peerPassword)).layer
+  const peerFolder=(await peer.mkdir('收件箱',null)).id
   await run('python3',[launcher,'start',root],{timeout:90000})
   const cli=async (...args)=>{
     try {
@@ -79,7 +82,7 @@ test('signed Mac CLI, secure sheets and encrypted vault preserve upload-only exp
       return JSON.parse(lines.at(-1))
     }
   }
-  assert.deepEqual(await cli('health'),{ready:true,origin,protocol:1})
+  assert.deepEqual(await cli('health'),{ready:true,origin,protocol:2})
   const src=join(root,'试验 #1.bin'), contents=randomBytes(2*1024**2+17);await writeFile(src,contents)
   const next=join(root,'第二份.bin');await writeFile(next,'fixture second')
   const another=join(root,'第三份.bin');await writeFile(another,'fixture third')
@@ -133,6 +136,39 @@ test('signed Mac CLI, secure sheets and encrypted vault preserve upload-only exp
   assert.ok((await cancelled).error)
   for (const op of ['list','read','download','delete','replace']) assert.equal((await cli(op)).error,'usage')
   assert.deepEqual((await layer.list(folder)).map(f=>f.name).sort(),['试验 #1.bin','第二份.bin','第三份.bin'].sort())
+  // Same client, folder and filename. Only the password in the owner's
+  // new sheet changes the destination, including when a valid ticket exists.
+  await choice('allow')
+  assert.equal((await put(src,'A')).error,'duplicate')
+  const beforeSwitch=(await prompts()).length
+  await choice('peer')
+  const selected=await put(src,'A','--choose-space')
+  assert.equal(selected.uploaded,true)
+  assert.equal((await prompts()).length,beforeSwitch+1)
+  const [peerFile]=await peer.list(peerFolder)
+  assert.notEqual(peerFile.id,stored.id)
+  assert.deepEqual(Buffer.from(await new Response(await peer.download(peerFile.id)).arrayBuffer()),contents)
+  await choice('wrong')
+  assert.equal((await put(next,'A','--choose-space')).error,'credentials')
+  assert.equal((await peer.list(peerFolder)).length,1)
+  assert.equal((await layer.list(folder)).length,3)
+  // Changing space leaves the admitted file bound to its first space.
+  const drain=join(root,'正在传.bin'), subsequent=join(root,'切换后.bin')
+  await writeFile(drain,randomBytes(1024**2+1));await writeFile(subsequent,'peer only')
+  await choice('allow');hold=Promise.withResolvers();staged=Promise.withResolvers()
+  const original=put(drain,'A','--choose-space')
+  await Promise.race([staged.promise,original.then(()=>{throw Error('original file did not reach stage')})])
+  const before=(await prompts()).length
+  await choice('peer')
+  const switched=put(subsequent,'A','--choose-space')
+  for(let i=0;i<100 && (await prompts()).length===before;i++) await wait(50)
+  assert.ok((await prompts()).length>before)
+  hold.resolve();hold=null
+  assert.equal((await original).uploaded,true)
+  assert.equal((await switched).uploaded,true)
+  assert.deepEqual((await peer.list(peerFolder)).map(e=>e.name).sort(),['试验 #1.bin','切换后.bin'].sort())
+  assert.ok((await layer.list(folder)).some(e=>e.name==='正在传.bin'))
+  assert.ok(!(await layer.list(folder)).some(e=>e.name==='切换后.bin'))
   assert.ok(stageCount>=6)
   assert.ok((await prompts()).every(p=>p.secure))
 })

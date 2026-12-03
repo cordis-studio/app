@@ -104,7 +104,7 @@ function CredentialField({ field, label, autoComplete, initialRef, disabled, err
       spellCheck: false, autoCapitalize: 'none' }))
 }
 
-function Credentials({ mode, level, busy, error, onSubmit, onRecover, onBack, onCryptoIssue, Button, Feedback, Notification, t }) {
+function Credentials({ mode, level, busy, error, onSubmit, onRecover, onCreate, onBack, onCryptoIssue, Button, Feedback, Notification, t }) {
   const first = useRef(null)
   const messageId = useId()
   const setupTitleId = useId()
@@ -238,6 +238,7 @@ function Credentials({ mode, level, busy, error, onSubmit, onRecover, onBack, on
   h('div', { className: 'vault-credential-actions' },
     h(VaultButton, { Button, type: 'submit', variant: 'default', disabled: busy || keypad && !pinReady }, submitLabel),
     unlock && h(VaultButton, { Button, onClick: onRecover, disabled: busy }, t('vault.action.recover')),
+    unlock && onCreate && h(VaultButton, { Button, onClick: onCreate, disabled: busy }, t('vault.action.create')),
     onBack && h(VaultButton, { Button, variant: 'ghost', onClick: onBack, disabled: busy }, t('vault.action.back'))),
   !recover && h(VaultButton, { Button, variant: 'ghost', disabled: busy, onClick: () => {
     resetPin()
@@ -1071,6 +1072,7 @@ function AvailableVaultPage({ client, ui, fileUI = ui.fileUI, renderToolbar, use
     } else {
       panel = h(Credentials, { key: `${level}/${mode}`, mode, level, busy, error, Button, Feedback, Notification, onBack, onSubmit: submit, t,
         onCryptoIssue: issue => { clear('outer'); go(issue, 'outer') },
+        onCreate: level === 'inner' ? () => go('setup', level) : undefined,
         onRecover: () => go('recover', level) })
     }
     content = h('div', { className: 'vault-gate', key: `${level}/${mode}` },

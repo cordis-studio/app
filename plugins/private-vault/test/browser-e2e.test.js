@@ -432,6 +432,21 @@ test('browser setup, locale changes, hidden entry, isolation, download and recov
       return response.json()
     },
   })
+  const thirdPassword = randomBytes(21).toString('base64url')
+  await shiftF10()
+  await click('创建空间')
+  await fillPasswords(thirdPassword, thirdPassword)
+  await click('创建空间')
+  const thirdRecovery = await readRecovery()
+  await click('已保存')
+  await waitGone(thirdRecovery)
+  await upload('third-space-only.txt', Buffer.from('third space fixture'))
+  const direct = await remote.unlockSpace(thirdPassword)
+  assert.deepEqual((await direct.list()).map(entry => entry.name), ['third-space-only.txt'])
+  direct.lock()
+  await click('返回')
+  await waitText(outerName)
+  await waitGone('third-space-only.txt')
   const refreshedName = 'remote-synthetic.txt'
   const reconciliationName = 'reconciled-synthetic.txt'
   const conflictWinnerName = 'winner-synthetic.txt'
@@ -541,7 +556,7 @@ test('browser setup, locale changes, hidden entry, isolation, download and recov
   // Filenames, plaintext and credentials are absent from observed transport payloads.
   assert.ok(requestBodies.length > 10)
   assert.ok(requestBodies.every(body => typeof JSON.parse(body).op === 'string'))
-  for (const secret of [outerPassword, innerPassword, newOuterPassword, newInnerPassword, outerRecovery, innerRecovery,
+  for (const secret of [outerPassword, innerPassword, thirdPassword, newOuterPassword, newInnerPassword, outerRecovery, innerRecovery, thirdRecovery,
     outerName, 'inner-synthetic.txt', refreshedName, reconciliationName, conflictWinnerName, conflictLoserName,
     outerBytes.toString(), innerBytes.toString()]) {
     assert.ok(requestBodies.every(body => !body.includes(secret)), 'Only ciphertext or opaque control data traverses the wire')

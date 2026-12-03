@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 private let usage = """
-cordiss-vault-upload put <local-file> [--folder <existing outer-vault path>] [--ttl 30m] [--session <label>]
+cordiss-vault-upload put <local-file> [--folder <existing path in the selected space>] [--choose-space] [--ttl 30m] [--session <label>]
 cordiss-vault-upload revoke [--folder <path>] [--session <label>]
 cordiss-vault-upload health
 The Mac assistant prompts privately. A new lifetime may shorten a grant; extending it requires owner approval.
@@ -14,6 +14,7 @@ struct CLIOptions {
     var folder = "/"
     var client = ProcessInfo.processInfo.environment["CODEX_THREAD_ID"] ?? ""
     var ttl: String?
+    var chooseSpace = false
     init(_ args: [String]) throws {
         guard let first = args.first, ["health","revoke","put"].contains(first) else { throw DropError("usage") }
         op = first
@@ -22,7 +23,9 @@ struct CLIOptions {
         var seen = Set<String>()
         while i < args.count {
             let key = args[i]; i += 1
-            guard op != "health", i < args.count, seen.insert(key).inserted else { throw DropError("usage") }
+            guard op != "health", seen.insert(key).inserted else { throw DropError("usage") }
+            if key == "--choose-space", op == "put" { chooseSpace = true; continue }
+            guard i < args.count else { throw DropError("usage") }
             let value = args[i]; i += 1
             switch key {
             case "--folder": folder = "/" + (try folderParts(value)).joined(separator:"/")
@@ -120,11 +123,14 @@ func runClient(_ args: [String]) throws -> JSON {
     if let ttl = opts.ttl { spec["ttl"] = ttl }
     var needsGrant = true
     var announced = false
+    var boundToken: String?
+    if opts.chooseSpace { spec["chooseSpace"] = true }
     while true {
         do {
             if needsGrant {
                 try cache.synchronized {
                     let previous = try cache.read()
+                    if let boundToken, boundToken != previous { throw DropError("authorization_changed") }
                     spec["token"] = previous
                     let grant: JSON
                     do { grant = try callRPC(conn) { $0.authorize(packed(spec),file:handle,interactive:false,reply:$1) } }
@@ -137,6 +143,8 @@ func runClient(_ args: [String]) throws -> JSON {
                     }
                     guard let token = grant["token"] as? String, validToken(token) else { throw DropError("invalid_reply") }
                     if token != previous { try cache.save(token) }
+                    boundToken = token
+                    spec.removeValue(forKey:"chooseSpace")
                     spec["token"] = token; needsGrant = false
                 }
             }

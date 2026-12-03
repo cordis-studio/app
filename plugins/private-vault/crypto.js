@@ -180,6 +180,37 @@ function assertEnvelope(bytes) {
   if (bytes.length !== envelopeLength || bytes[0] !== version) throw new VaultError('integrity')
 }
 
+// The original root's random recovery slot stays byte-identical on password
+// rotation. It supplies a namespace salt across devices without a list of spaces.
+export async function spaceRoute(root, credential, purpose) {
+  requireVaultCrypto()
+  assertEnvelope(root)
+  if (purpose !== 'password' && purpose !== 'recovery') throw new TypeError('Invalid space route')
+  const bytes = passwordBytes(credential)
+  let derived
+  try {
+    const base = await crypto.subtle.importKey('raw', bytes, 'PBKDF2', false, ['deriveBits'])
+    derived = new Uint8Array(await crypto.subtle.deriveBits({
+      name: 'PBKDF2', hash: 'SHA-256', salt: root.subarray(recoveryOffset), iterations: 600_000,
+    }, base, 256))
+    const key = await importMaster(derived)
+    const address = await crypto.subtle.deriveBits(derive('space-route-id', purpose), key, 256)
+    return { id: bytesToId(new Uint8Array(address)), key: await deriveAes(key, 'space-route-key', purpose) }
+  } finally {
+    bytes.fill(0)
+    derived?.fill(0)
+  }
+}
+
+// A revision-specific companion lets rotation stage its new pointer and retire
+// the old one in the same compare-and-swap as the canonical, v1-readable envelope.
+export async function spaceRouteRevision(master, head, envelope) {
+  requireVaultCrypto()
+  const revision = encodeBytes(envelope)
+  const address = await crypto.subtle.deriveBits(derive('space-route-revision', head, revision), master, 256)
+  return { id: bytesToId(new Uint8Array(address)), key: await deriveAes(master, 'space-route-history', head) }
+}
+
 async function importRecovery(raw) {
   requireVaultCrypto()
   return crypto.subtle.importKey('raw', raw, aes, false, ['encrypt', 'decrypt'])
@@ -261,6 +292,19 @@ export async function openEnvelope(headId, envelope, password) {
   } finally {
     material.fill(0)
   }
+}
+
+export async function matchingEnvelope(head, envelope, password) {
+  try {
+    return await openEnvelope(head, envelope, password)
+  } catch (error) {
+    if (error.code === 'credentials') return null
+    throw error
+  }
+}
+
+export async function requireDifferentPassword(head, envelope, password) {
+  if (await matchingEnvelope(head, envelope, password)) throw new VaultError('password_reused')
 }
 
 export async function recoverEnvelope(headId, envelope, recoveryCode, password) {

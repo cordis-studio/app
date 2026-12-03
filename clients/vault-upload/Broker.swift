@@ -3,9 +3,10 @@ import AppKit
 struct UploadSpec {
     let client, folder, name, token: String
     let seconds: Int?
+    let chooseSpace: Bool
     init(_ data: Data) throws {
         let input = try unpack(data)
-        guard Set(input.keys).isSubset(of: ["client","folder","name","token","ttl"]),
+        guard Set(input.keys).isSubset(of: ["client","folder","name","token","ttl","chooseSpace"]),
               let client = input["client"] as? String, validClient(client),
               let name = input["name"] as? String, safePart(name),
               let path = input["folder"] as? String, let token = input["token"] as? String,
@@ -13,6 +14,7 @@ struct UploadSpec {
         self.client = client; self.name = name
         folder = "/" + (try folderParts(path)).joined(separator: "/")
         self.token = token
+        chooseSpace = input["chooseSpace"] as? Bool ?? false
         if let value = input["ttl"] {
             guard let text = value as? String else { throw DropError("invalid_ttl") }
             seconds = try ttlSeconds(text)
@@ -27,7 +29,8 @@ final class Lease {
     private(set) var seconds = 0
     private var requested: Int?
     var index = ""
-    var sawRoot = false
+    enum OpeningStep { case start, root, route, head, index }
+    var step = OpeningStep.start
     var revoked = false
     var closedForAdmission = false
     init(key: String, token: String, owner: String, generation: UUID, spec: UploadSpec) {
@@ -99,7 +102,7 @@ final class IncomingFile {
         let ready = try await engine.call("return Boolean(globalThis.vaultDrop && crypto.subtle && globalThis.isSecureContext)")
         guard (ready as? NSNumber)?.boolValue == true else { throw DropError("crypto_unavailable") }
         try await account.health()
-        return ["ready":true, "origin":dropOrigin.absoluteString, "protocol":1]
+        return ["ready":true, "origin":dropOrigin.absoluteString, "protocol":2]
     }
     private func release(_ lease: Lease) {
         if leases[lease.token] === lease { leases.removeValue(forKey: lease.token) }
@@ -133,12 +136,16 @@ final class IncomingFile {
     }
     func authorize(_ spec: UploadSpec, source: SourceFile, peer: UUID, interactive: Bool) async throws -> JSON {
         expire()
-        if let existing = leases[spec.token], existing.matches(spec), existing.valid,
+        if !spec.chooseSpace, let existing = leases[spec.token], existing.matches(spec), existing.valid,
            existing.accountGeneration == account.generation, existing.covers(spec.seconds) {
             return grantReceipt(existing)
         }
         guard admissionPeer == nil else { throw DropError("busy") }
         guard interactive else { throw DropError("approval_required") }
+        if spec.chooseSpace, let previous = leases[spec.token], previous.matches(spec) {
+            previous.closedForAdmission = true
+            if job?.lease !== previous { release(previous) }
+        }
         admissionPeer = peer; abandoned = false
         defer { opening = nil; admissionPeer = nil }
         if try await !account.validate() {
@@ -176,7 +183,7 @@ final class IncomingFile {
         let obj = result as? JSON
         if obj?["ok"] as? Bool == true { return }
         let code = obj?["error"] as? String ?? ""
-        let allowed = ["credentials","folder_missing","duplicate","limit","conflict","locked","integrity","source_changed","forbidden","crypto_unavailable"]
+        let allowed = ["credentials","ambiguous_password","folder_missing","duplicate","limit","conflict","locked","integrity","source_changed","forbidden","crypto_unavailable"]
         throw DropError(allowed.contains(code) ? code : "unavailable")
     }
     func upload(_ spec: UploadSpec, source: SourceFile, peer: UUID) async throws -> JSON {
@@ -230,9 +237,16 @@ final class IncomingFile {
         guard op == "object", let input = message["input"] as? JSON, let verb = input["op"] as? String else { throw DropError("forbidden") }
         if let lease = opening, lease.key == key && !abandoned && !lease.revoked {
             guard verb == "get", let id = input["id"] as? String else { throw DropError("forbidden") }
-            if !lease.sawRoot && id == "root" { lease.sawRoot = true }
-            else if lease.sawRoot && validToken(id) && (lease.index.isEmpty || id == lease.index) { lease.index = id }
-            else { throw DropError("forbidden") }
+            switch (lease.step, message["readKind"] as? String) {
+            case (.start, "root") where id == "root": lease.step = .root
+            case (.root, "route") where validToken(id): lease.step = .route
+            case (.route, "head") where validToken(id): lease.step = .head
+            case (.route, "index"), (.head, "index"):
+                guard validToken(id) else { throw DropError("forbidden") }
+                lease.index = id; lease.step = .index
+            case (.index, "index") where id == lease.index: break
+            default: throw DropError("forbidden")
+            }
             return try await forward(input, for: lease)
         }
         guard let job, job.lease.key == key else { throw DropError("forbidden") }

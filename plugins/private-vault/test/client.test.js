@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { CHUNK_BYTES, createVaultClient } from '../client.js'
-import { createEnvelope, decodeJson, encodeJson, fileKey, indexKey, randomId, seal, unseal } from '../crypto.js'
+import { createEnvelope, decodeJson, encodeJson, fileKey, indexKey, nextHead, randomId, recoverEnvelope, seal, unseal } from '../crypto.js'
 import { createMemoryVaultStorage } from '../demo-storage.js'
 import { ROOT_ID, decodeBytes, encodeBytes } from '../protocol.js'
 import { createVaultActionHandler } from '../server.js'
@@ -48,8 +48,8 @@ async function downloadText(layer, id) {
   return new Response(await layer.download(id)).text()
 }
 
-async function seedLegacyFiles(exec, filenames) {
-  const { envelope, master, indexId } = await createEnvelope(ROOT_ID, outerPassword)
+async function seedLegacyFiles(exec, filenames, head = ROOT_ID, password = outerPassword) {
+  const { envelope, master, indexId } = await createEnvelope(head, password)
   const { transaction } = await exec({ op: 'begin' })
   async function stage(id, bytes) {
     assert.deepEqual(await exec({ op: 'stage', transaction, id, data: encodeBytes(bytes) }), {})
@@ -66,14 +66,14 @@ async function seedLegacyFiles(exec, filenames) {
   const key = await indexKey(master, indexId)
   await stage(indexId, await seal(key, encodeJson({ version: 1, files }), 'index', indexId))
   const result = await exec({
-    op: 'commit', transaction, id: ROOT_ID, expected: null, data: encodeBytes(envelope),
+    op: 'commit', transaction, id: head, expected: null, data: encodeBytes(envelope),
   })
   assert.equal(typeof result.version, 'string')
   async function storedIndex() {
     const { data } = await exec({ op: 'get', id: indexId })
     return decodeJson(await unseal(key, decodeBytes(data), 'index', indexId))
   }
-  return { files, storedIndex }
+  return { files, storedIndex, master }
 }
 
 function treeFile(name, content = name) {
@@ -552,4 +552,102 @@ test('locking the outer session revokes a pending inner directory import and bot
     await pending
     outer.lock()
   }
+})
+
+test('passwords select independent spaces across clients and rotation keeps each file with its original space', async t => {
+  const account = fixture(t)
+  const { client } = account('owner')
+  const first = await client.createOuter(outerPassword)
+  const second = await first.layer.createNext(innerPassword)
+  const thirdPassword = 'synthetic third space password'
+  const third = await first.layer.createNext(thirdPassword)
+  const entries = []
+  for (const [i, { layer }] of [first, second, third].entries()) {
+    entries.push(await layer.upload(file('same.txt', String(i)), { parentId: null }))
+  }
+  await assert.rejects(first.layer.createNext(innerPassword), hasCode('password_reused'))
+  await assert.rejects(first.layer.recoverNext(third.recoveryCode, innerPassword), hasCode('password_reused'))
+  first.layer.lock()
+
+  for (const [i, password] of [outerPassword, innerPassword, thirdPassword].entries()) {
+    const cold = await account('owner').client.unlockSpace(password)
+    assert.deepEqual(await cold.list(), [entries[i]])
+    assert.equal(await downloadText(cold, entries[i].id), String(i))
+    cold.lock()
+  }
+  const outsider = account('other').client
+  const otherFirst = await outsider.createOuter('another account independent password')
+  await assert.rejects(outsider.unlockSpace(thirdPassword), hasCode('credentials'))
+  otherFirst.layer.lock()
+
+  const recovered = await client.recoverOuter(first.recoveryCode, newOuterPassword)
+  await assert.rejects(client.unlockSpace(outerPassword), hasCode('credentials'))
+  const changed = await recovered.recoverNext(third.recoveryCode, newInnerPassword)
+  assert.equal(await downloadText(changed, entries[2].id), '2')
+  await assert.rejects(client.unlockSpace(thirdPassword), hasCode('credentials'))
+  assert.deepEqual(await (await client.unlockSpace(newInnerPassword)).list(), [entries[2]])
+  // The retired password slot is available and cannot point back to the old space.
+  const another = await recovered.createNext(thirdPassword)
+  assert.deepEqual(await (await client.unlockSpace(thirdPassword)).list(), [])
+  another.layer.lock()
+  recovered.lock()
+})
+
+test('an original second space enrolls on verified web unlock without rewriting its existing files', async t => {
+  const account = fixture(t)
+  const { exec } = account('old')
+  const primary = await seedLegacyFiles(exec, ['original first'])
+  const legacyHead = await nextHead(primary.master)
+  const older = await seedLegacyFiles(exec, ['original second'], legacyHead, innerPassword)
+  const beforeHead = await exec({op:'get', id:legacyHead})
+  const beforeChunk = await exec({op:'get', id:older.files[0].chunks[0]})
+  let lost = false
+  const { client } = account('old', { after(input, result) {
+    if (input.op === 'commit' && input.id === legacyHead && result.version && !lost) {
+      lost = true
+      return { error: 'unavailable' }
+    }
+    return result
+  } })
+  await assert.rejects(client.unlockSpace(innerPassword), hasCode('credentials'))
+  const first = await client.unlockOuter(outerPassword)
+  await assert.rejects(first.createNext(innerPassword), hasCode('password_reused'))
+  const second = await first.unlockNext(innerPassword)
+  assert.equal(lost, true)
+  assert.equal(await downloadText(second, older.files[0].id), 'legacy fixture 0')
+  first.lock()
+  const cold = await account('old').client.unlockSpace(innerPassword)
+  assert.equal((await cold.list())[0].id, older.files[0].id)
+  assert.equal((await exec({op:'get', id:legacyHead})).data, beforeHead.data)
+  assert.deepEqual(await exec({op:'get', id:older.files[0].chunks[0]}), beforeChunk)
+  cold.lock()
+})
+
+test('concurrent peer creations cannot publish two spaces with the same password', async t => {
+  const { client } = fixture(t)('concurrent')
+  const first = await client.createOuter(outerPassword)
+  await first.layer.createNext(innerPassword)
+  const password = 'concurrent space password'
+  const results = await Promise.allSettled([first.layer.createNext(password), first.layer.createNext(password)])
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
+  const loser = results.find(result => result.status === 'rejected')
+  assert.ok(['conflict', 'password_reused'].includes(loser.reason.code))
+  const winner = results.find(result => result.status === 'fulfilled').value.layer
+  const saved = await winner.upload(file('only.txt', 'one space'))
+  assert.deepEqual(await (await client.unlockSpace(password)).list(), [saved])
+  first.layer.lock()
+})
+
+test('legacy clients assigning two spaces the same password cannot cause a misdirected upload', async t => {
+  const { client, exec } = fixture(t)('ambiguous')
+  const first = await client.createOuter(outerPassword)
+  const second = await first.layer.createNext(innerPassword)
+  // Simulate the old password reset, which did not reserve peer passwords.
+  const root = await exec({ op: 'get', id: ROOT_ID })
+  const { envelope } = await recoverEnvelope(ROOT_ID, decodeBytes(root.data), first.recoveryCode, innerPassword)
+  const { transaction } = await exec({ op: 'begin' })
+  assert.ok((await exec({ op: 'commit', transaction, id: ROOT_ID, expected: root.version, data: encodeBytes(envelope) })).version)
+  await assert.rejects(client.unlockSpace(innerPassword), hasCode('password_reused'))
+  assert.deepEqual(await second.layer.list(), [])
+  first.layer.lock()
 })

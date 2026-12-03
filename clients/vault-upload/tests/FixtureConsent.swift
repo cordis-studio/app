@@ -3,7 +3,7 @@ import AppKit
 // Linked exclusively into a separately signed, loopback-only test application.
 private let settings = try! JSONSerialization.jsonObject(with:fixtureData) as! JSON
 @MainActor func makeFixtureConsent() -> Consent {
-    precondition(dropService.hasPrefix("io.cordiss.VaultUpload.v1.fixture.") && dropOrigin.host == "127.0.0.1")
+    precondition(dropService.hasPrefix("io.cordiss.VaultUpload.v2.fixture.") && dropOrigin.host == "127.0.0.1")
     return NativeConsent()
 }
 @MainActor func driveFixtureSheet(_ alert:NSAlert, title:String, rows:[(String,NSView)]) {
@@ -20,7 +20,8 @@ private let settings = try! JSONSerialization.jsonObject(with:fixtureData) as! J
         (rows[0].1 as! NSTextField).stringValue = settings["user"] as! String
         (rows[1].1 as! NSSecureTextField).stringValue = settings["accountPassword"] as! String
     } else {
-        (rows[0].1 as! NSSecureTextField).stringValue = mode == "wrong" ? "fixture-incorrect" : settings["vaultPassword"] as! String
+        let password = mode == "peer" ? settings["peerPassword"] as! String : settings["vaultPassword"] as! String
+        (rows[0].1 as! NSSecureTextField).stringValue = mode == "wrong" ? "fixture-incorrect" : password
         if mode.hasPrefix("ttl:") { (rows[1].1 as! NSComboBox).stringValue = String(mode.dropFirst(4)) }
     }
     DispatchQueue.main.asyncAfter(deadline:.now()+0.15) {

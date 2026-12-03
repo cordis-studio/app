@@ -2,8 +2,8 @@ export const vaultMessages = Object.freeze({
   'zh-CN': Object.freeze({
     'vault.title': '私密空间',
     'vault.transfer.title': '移动到私密空间',
-    'vault.transfer.file': '解锁外层空间后，加密保存并验证；成功后原件移入回收站。',
-    'vault.transfer.directory': '解锁外层空间后，加密保存并验证；成功后原件移入回收站。',
+    'vault.transfer.file': '输入目标空间的密码。文件加密保存并通过验证后，原件移入回收站。',
+    'vault.transfer.directory': '输入目标空间的密码。文件加密保存并通过验证后，原件移入回收站。',
     'vault.transfer.save': '解锁并移动',
     'vault.transfer.busy': '正在加密、验证并移动…',
     'vault.transfer.saved': '已移入私密空间，原件已移入回收站。',
@@ -91,8 +91,8 @@ export const vaultMessages = Object.freeze({
   en: Object.freeze({
     'vault.title': 'Private vault',
     'vault.transfer.title': 'Move to Private Vault',
-    'vault.transfer.file': 'Unlock the outer vault to save and verify an encrypted copy. The original moves to trash on success.',
-    'vault.transfer.directory': 'Unlock the outer vault to save and verify an encrypted copy. The original moves to trash on success.',
+    'vault.transfer.file': 'Enter the destination space’s password to save and verify an encrypted copy. The original moves to trash on success.',
+    'vault.transfer.directory': 'Enter the destination space’s password to save and verify an encrypted copy. The original moves to trash on success.',
     'vault.transfer.save': 'Unlock and move',
     'vault.transfer.busy': 'Encrypting, verifying and moving…',
     'vault.transfer.saved': 'Moved to the private vault. The original is in trash.',

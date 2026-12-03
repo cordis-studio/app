@@ -8,6 +8,8 @@ from pathlib import Path
 import platform
 import plistlib
 import shutil
+import re
+import time
 import ssl
 import subprocess
 import tempfile
@@ -15,8 +17,9 @@ from urllib.parse import urlsplit
 from urllib.request import build_opener, ProxyHandler, HTTPSHandler
 
 SOURCE = Path(__file__).resolve().parent
-SERVICE = 'io.cordiss.VaultUpload.v1'
-APP_NAME = 'CordisS Vault Upload.app'
+SERVICE = 'io.cordiss.VaultUpload.v2'
+OLD_SERVICE = 'io.cordiss.VaultUpload.v1'
+APP_NAME = 'CordisS Vault Upload 2.app'
 EXE = 'CordisSVaultUpload'
 
 def build(app, origin, ca_der=b'', *, fixture=None):
@@ -34,7 +37,7 @@ def build(app, origin, ca_der=b'', *, fixture=None):
         'CFBundleIdentifier': service, 'CFBundleName': 'CordisS Vault Upload', 'CFBundleExecutable': EXE,
         'CFBundleDisplayName': 'CordisS Vault Upload',
         'NSLocalNetworkUsageDescription': '连接你的 CordisS 站点，将你授权的文件加密上传到私密空间。',
-        'CFBundleVersion': '1', 'CFBundleShortVersionString': '1.0', 'CFBundlePackageType': 'APPL',
+        'CFBundleVersion': '2', 'CFBundleShortVersionString': '2.0', 'CFBundlePackageType': 'APPL',
         'LSMinimumSystemVersion': '13.3', 'LSUIElement': True,
     }))
     with tempfile.TemporaryDirectory(prefix='cordiss-vault-compile-') as tmp:
@@ -68,11 +71,34 @@ def service_plist(app, service):
                            'AssociatedBundleIdentifiers':[service], 'MachServices':{service:True},'LimitLoadToSessionType':'Aqua',
                            'StandardOutPath':'/dev/null','StandardErrorPath':'/dev/null','Umask':0o077})
 
+def retire_previous(domain, binary, plist):
+    if not plist.is_file():
+        return
+    # The public CLI already uses v2. Existing v1 processes retain their
+    # signed XPC connection and their open source file until they are done.
+    for _ in range(25):
+        service=subprocess.run(['launchctl','print',domain+'/'+OLD_SERVICE],capture_output=True,text=True)
+        match=re.search(r'^\s*pid = (\d+)\s*$',service.stdout,re.M)
+        references=subprocess.run(['/usr/sbin/lsof','-t',str(binary)],capture_output=True,text=True)
+        if references.returncode not in (0,1) or references.stderr.strip():
+            break
+        clients=set(references.stdout.split())
+        if match: clients.discard(match.group(1))
+        if not clients:
+            if service.returncode==0:
+                subprocess.run(['launchctl','bootout',domain+'/'+OLD_SERVICE],check=True)
+            parked=plist.with_suffix('.plist.retired')
+            if not parked.exists(): plist.rename(parked)
+            return
+        time.sleep(0.4)
+    print('Previous helper is draining. Re-run --upgrade after active uploads finish.')
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--origin',required=True)
     ap.add_argument('--ca',type=Path,help='Trusted public LAN root CA PEM')
     ap.add_argument('--build-only',type=Path,metavar='OUTPUT.app')
+    ap.add_argument('--upgrade', action='store_true',help='Switch an existing v1 CLI after v2 is healthy; let active uploads finish.')
     args=ap.parse_args()
     origin=args.origin.rstrip('/')
     der=b''
@@ -93,32 +119,42 @@ def main():
     cli=Path.home()/'.local/bin/cordiss-vault-upload'
     plist=Path.home()/'Library/LaunchAgents'/(SERVICE+'.plist')
     for path in (apps,cli.parent,plist.parent):path.mkdir(mode=0o700,parents=True,exist_ok=True)
-    # Never replace an existing application or terminate its in-flight uploads on installation.
-    if any(os.path.lexists(p) for p in (app,cli,plist)):
-        raise SystemExit('An installation already exists. Use the installed CLI; replacement requires an explicit update.')
+    binary=app/'Contents/MacOS'/EXE
+    old_binary=apps/'CordisS Vault Upload.app'/'Contents/MacOS'/EXE
+    old_plist=plist.parent/(OLD_SERVICE+'.plist')
+    target=cli.readlink() if cli.is_symlink() else None
+    if os.path.lexists(cli) and target!=binary and not (args.upgrade and target==old_binary):
+        raise SystemExit('The CLI already exists. Only an explicit upgrade of the recognized v1 installation can replace it.')
     domain='gui/'+str(os.getuid())
-    with tempfile.TemporaryDirectory(prefix='.cordiss-build-',dir=apps) as tmp:
-        candidate=Path(tmp)/APP_NAME
-        build(candidate,origin,der)
-        candidate.rename(app)
-    registered=False
-    try:
-        with plist.open('xb') as f:f.write(service_plist(app,SERVICE))
-        plist.chmod(0o600)
-        subprocess.run(['launchctl','bootstrap',domain,str(plist)],check=True)
-        registered=True
-        cli.symlink_to(app/'Contents/MacOS'/EXE)
-    except BaseException:
-        if registered:subprocess.run(['launchctl','bootout',domain+'/'+SERVICE],check=False)
-        if cli.is_symlink() and cli.readlink()==app/'Contents/MacOS'/EXE:cli.unlink()
-        plist.unlink(missing_ok=True)
-        shutil.rmtree(app)
-        raise
-    # Preserve the registered app while the owner responds to macOS Local
-    # Network consent. An unavailable NAS can be checked again after setup.
+    if app.exists() or plist.exists():
+        if not (args.upgrade and binary.is_file() and plist.is_file() and plist.read_bytes()==service_plist(app,SERVICE)):
+            raise SystemExit('An installation already exists; verify it before continuing.')
+        subprocess.run(['codesign','--verify','--strict',str(app)],check=True)
+    else:
+        with tempfile.TemporaryDirectory(prefix='.cordiss-build-',dir=apps) as tmp:
+            candidate=Path(tmp)/APP_NAME
+            build(candidate,origin,der)
+            candidate.rename(app)
+        try:
+            with plist.open('xb') as f:f.write(service_plist(app,SERVICE))
+            plist.chmod(0o600)
+            subprocess.run(['launchctl','bootstrap',domain,str(plist)],check=True)
+        except BaseException:
+            plist.unlink(missing_ok=True)
+            shutil.rmtree(app)
+            raise
+    # Probe the candidate through its own pinned XPC service before replacing the CLI.
+    result=subprocess.run([str(binary),'health'],capture_output=True,timeout=60)
+    if result.returncode or json.loads(result.stdout)!={'ready':True,'origin':origin,'protocol':2}:
+        raise SystemExit('Check Local Network permission and NAS connectivity, then re-run with --upgrade.')
+    if target!=binary:
+        with tempfile.TemporaryDirectory(dir=cli.parent) as tmp:
+            link=Path(tmp)/'cli'
+            link.symlink_to(binary)
+            if (target is None and os.path.lexists(cli)) or (target is not None and (not cli.is_symlink() or cli.readlink()!=target)):
+                raise SystemExit('The CLI changed during installation.')
+            os.replace(link,cli)
     print('Installed',cli,flush=True)
-    result=subprocess.run([str(cli),'health'],timeout=60)
-    if result.returncode:
-        raise SystemExit('Installed. Check Local Network permission and NAS connectivity, then run health again.')
+    if args.upgrade: retire_previous(domain,old_binary,old_plist)
 
 if __name__=='__main__':main()

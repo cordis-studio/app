@@ -44,6 +44,7 @@ test('unsupported browser contexts reject all private-space operations before re
         () => client.inspect(),
         () => client.createOuter(credentials),
         () => client.unlockOuter(credentials),
+        () => client.unlockSpace(credentials),
         () => client.recoverOuter('CV1-synthetic', credentials),
         () => moveIntoVault({ context: {}, checkAuthorization() { requests++ } }),
       ]) {
