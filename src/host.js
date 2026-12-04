@@ -34,7 +34,7 @@ const identityCallbackPath = '/v1/plugins/identity/sso/callback'
 const oidcCookies = /^(?:__Host-)?cordiss-oidc=/
 const pluginAssetsPath = '/_cordiss/plugins'
 const assetSegment = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-const exposedRequestHeaders = ['content-type', 'content-length', 'origin', 'range', 'accept', 'x-upload-size',
+const exposedRequestHeaders = ['content-type', 'content-length', 'origin', 'range', 'accept', 'x-upload-size', 'x-upload-name',
   'anthropic-version', 'anthropic-beta']
 const defaultJsonLimit = 64 * 1024
 const maximumJsonLimit = 4 * 1024 * 1024
@@ -682,7 +682,23 @@ export async function createHost({ webRoot, pluginAssets, devPlugins, documentat
     })
   }
 
-  const server = createServer((request, response) => {
+  // Node's default five-minute whole-request limit also cuts off a healthy,
+  // continuously streaming upload. Keep the body deadline for other routes
+  // and apply that same interval to inactivity on the streaming route.
+  const server = createServer({ requestTimeout: 0, headersTimeout: 60_000 }, (request, response) => {
+    const timeout = () => {
+      if (request.complete || response.destroyed) return
+      if (response.headersSent) return response.destroy()
+      sendJson(response, 408, { error: 'request_timeout' }, { Connection: 'close' })
+    }
+    if (request.method === 'PUT' && /^\/v1\/plugins\/private-vault\/agent\/files\/[a-f0-9]{32}$/.test(request.url)) {
+      request.setTimeout(300_000, timeout)
+    } else if (!request.complete) {
+      const deadline = setTimeout(timeout, 300_000).unref()
+      const finished = () => clearTimeout(deadline)
+      request.once('end', finished)
+      response.once('close', finished)
+    }
     handle(request, response).catch(() => {
       if (response.destroyed) return
       if (response.headersSent) response.destroy()

@@ -13,6 +13,7 @@
   },
   "files": [
     "handbook",
+    "agent-uploads.js",
     "agent-inbox.js",
     "server.js",
     "protocol.js",

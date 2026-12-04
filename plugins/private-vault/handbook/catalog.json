@@ -10,6 +10,11 @@
       "path": "SKILL.md",
       "title": "用限时授权上传到私密空间",
       "audience": "agent"
+    },
+    {
+      "path": "openapi.json",
+      "title": "私密空间上传 HTTP API",
+      "audience": "agent"
     }
   ]
 }

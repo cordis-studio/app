@@ -27,7 +27,8 @@ const contentTypes = new Map([
 export function createWebHandler(root) {
   return async (request, response, path) => {
     if (request.method !== 'GET' && request.method !== 'HEAD') return false
-    const file = publicFiles.get(path) ?? (publicAsset.test(path) ? path.slice(1) : isWorkspacePagePath(path) ? 'index.html' : undefined)
+    const approval = /^\/app\/plugins\/private-vault\/authorize\/[a-f0-9]{64}$/.test(path)
+    const file = approval ? 'vault-upload.html' : publicFiles.get(path) ?? (publicAsset.test(path) ? path.slice(1) : isWorkspacePagePath(path) ? 'index.html' : undefined)
     if (!file) return false
 
     let body
@@ -43,6 +44,11 @@ export function createWebHandler(root) {
       'Content-Length': body.length,
       'Cache-Control': file.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
       'X-Content-Type-Options': 'nosniff',
+      ...(approval && {
+        'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+      }),
     })
     response.end(request.method === 'HEAD' ? undefined : body)
     return true

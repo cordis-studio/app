@@ -92,7 +92,7 @@ const bundledStore = [{
 
 function pluginScope(host, useSite, principal) {
   const id = host.getPluginId(useSite)
-  if (id === 'private-vault') return { id, permissions: vaultGrants }
+  if (id === 'private-vault') return new Set(principal.permissions).has('private-vault:use') ? { id, permissions: vaultGrants } : null
   if (id === 'device') return { id, permissions: [`tasks:start:${principal.kind}:${principal.id}`] }
   if (principal.kind === 'user') {
     const grants = {
@@ -337,7 +337,7 @@ export async function startApplication(inputConfig, options = {}) {
       tasks: runtime.tasks, respond: httpResponse,
     })))
     disposers.push(await mountDevice(host, config.device))
-    disposers.push(await host.mountPlugin('private-vault', privateVault))
+    disposers.push(await host.mountPlugin('private-vault', privateVault, { agentUploads: { origin, respond: httpResponse, verifyPrincipal } }))
     const externalStoragePlugin = externalStorage.createExternalStoragePlugin({
       sources: config.externalStorage, state: pluginState.forPlugin('external-storage'), respond: httpResponse, origin, googleCallbackOrigin: origin,
       getBackupDelegation: () => backupDelegation, internalEgress,

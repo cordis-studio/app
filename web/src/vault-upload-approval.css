@@ -1,0 +1,100 @@
+@import './workspace-theme.css';
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+main {
+  width: min(100% - 32px, 480px);
+  margin: clamp(16px, 7vh, 72px) auto;
+  padding: clamp(20px, 5vw, 32px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+header,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header img {
+  border-radius: 7px;
+}
+h1 {
+  font-size: 1.45rem;
+  margin: 20px 0 12px;
+}
+p,
+small,
+dt {
+  color: var(--muted);
+}
+dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 20px;
+  border-block: 1px solid var(--border);
+  padding: 16px 0;
+}
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#code {
+  font-family: ui-monospace, monospace;
+  font-weight: 700;
+}
+label,
+small {
+  display: block;
+}
+label {
+  margin: 12px 0 4px;
+  font-weight: 600;
+}
+input,
+button,
+a.primary {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  min-height: 44px;
+  padding: 8px 14px;
+}
+input {
+  width: 100%;
+}
+small {
+  margin-top: 6px;
+}
+button,
+a.primary {
+  cursor: pointer;
+}
+a.primary {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+.primary {
+  color: white;
+  border-color: var(--accent);
+  background: var(--accent);
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+button:disabled {
+  opacity: 0.55;
+}
+.actions {
+  margin-top: 20px;
+}
+[hidden] {
+  display: none !important;
+}

@@ -64,6 +64,7 @@ self.addEventListener('fetch', event => {
   const { request } = event
   const url = new URL(request.url)
   if (request.method !== 'GET' || url.origin !== self.location.origin) return
+  if (url.pathname.startsWith('/app/plugins/private-vault/authorize/')) return
 
   if (request.mode === 'navigate' && (url.pathname === '/' || url.pathname === '/index.html' || workspaceDocsPath.test(url.pathname) ||
       /^\\/(?:overview|settings(?:\\/[a-z0-9-]+)*|plugins(?:\\/[a-z0-9-]+)*|app\\/plugins(?:\\/[a-z0-9-]+)*|inbox(?:\\/[a-z0-9-]+)*|profile\\/[a-f0-9-]+)$/i.test(url.pathname) ||

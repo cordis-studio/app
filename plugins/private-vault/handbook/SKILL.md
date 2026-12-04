@@ -1,50 +1,98 @@
 ---
 name: cordiss-private-vault-upload
-description: 在已安装 CordisS 私密空间上传助手的 Mac 上，从其他会话向用户密码选中的空间和目录新增本地文件，由所有者在独立弹窗批准限时授权。
+description: 用标准 HTTPS 和限时只写 token，把 Agent 所在设备上的文件上传到用户用密码选定的 CordisS 私密空间。适用于任意能连接 NAS 的设备。
 ---
 
-# 上传本地文件到私密空间
+# 通过 HTTPS 上传到私密空间
 
-使用文件所在 Mac 上的 `$HOME/.local/bin/cordiss-vault-upload`。助手使用本机登录的图形会话。向用户确认本地文件和空间内的目标目录。省略 `--folder` 表示所选空间的根目录，指定的子目录须已存在。
+## 可转发的任务
 
-## 执行
+> 把「本机文件的绝对路径」上传到我的 CordisS 私密空间。需要授权时，请打开官方授权页，把核对码告诉我，等我自己输入密码和选择有效期。上传成功后告诉我文件名和字节数。
 
-1. 运行以下命令确认助手可用。返回的 `origin` 应与用户要使用的 CordisS 站点一致。`ready` 表示助手可用，上传授权在下一步检查。
+使用此文档所在站点的 HTTPS 源站。所有调用都是普通 HTTP 请求，上传正文是原文件字节。调用端只需能访问 NAS。接口的机器可读说明见同目录的 [OpenAPI 原文](openapi.json)。
 
-   ```sh
-   "$HOME/.local/bin/cordiss-vault-upload" health
-   ```
+## Agent 应怎样执行
 
-2. 首次上传时，由用户在 Mac 弹窗输入目标空间自己的密码。一个密码选中一个空间，同名目录分别属于各自的空间。后续默认复用本会话的有效授权。用户说「换个空间」「这次让我选空间」或明确要使用另一个空间时，在本次 `put` 加 `--choose-space`。它会重新弹窗，原空间正在上传的文件继续传到原处。密码和空间编号都不作为命令参数。
+1. 确认用户指定的源文件和目标目录。目录默认为所选空间的根目录 `/`。同一任务、同一站点和同一目录可复用已有 token。用户说「换个空间」时重新申请。旧空间已开始的传输仍归旧空间。不同用户或不同会话应各自授权。
+2. 没有 token，或上传返回 `401 authorization_required`，向响应里的 `authorization_endpoint` 创建请求。填实际文件名、字节数、可辨认的会话标签和目录。用户指定时长时传 `ttl_seconds`。否则省略，网页会建议至少 30 分钟，并按大小及估计速度留 25% 加两分钟余量。
+3. 把 `verification_uri` 和 `user_code` 给本人。可用桌面浏览器时，主动用系统默认浏览器打开该地址，把页面交给用户。远程或无桌面的会话直接给可点击链接，用户可在同一局域网的另一台设备授权。核对 HTTPS 源站与文档相同。**请用户自己在网页核对请求方和核对码，输入目标空间自己的密码，并确认有效期。不要在对话里询问密码或恢复码，不要代填、截图、读取输入框或提取登录 Cookie。**
+4. 等待原请求，按 `interval` 秒轮询。用户允许后，只有发起请求的一方能用 `device_code` 领取 `access_token`。网页这时可以关闭。授权和上传接口均不接收私密空间密码。真实 token 和设备码放在当前会话专用的私有文件或凭据存储里，避免回显到对话、URL 或共享日志。
+5. 每个文件分配一个新的 32 位小写十六进制请求 ID。用 token 和 `curl --upload-file` 提交文件。收到 `uploaded:true`，核对 `bytes` 后再报告成功。收到确认前始终保留本地原件。
 
-   用户没有指定有效期时省略 `--ttl`。按文件实际大小和速度估算，建议至少 30 分钟。下面以已经存在的「收件箱」为例。
+## 可直接执行的示例
 
-   ```sh
-   "$HOME/.local/bin/cordiss-vault-upload" put "/绝对路径/文件.pdf" --folder "/收件箱"
-   ```
-
-   用户明确要求两小时时，在同一命令加 `--ttl 2h`。支持正整数 `s`、`m`、`h`、`d`，例如 `90s`、`45m`。最终以所有者在弹窗确认的值为准。重用授权不会滚动续期。显式改为更短的剩余时长可以立即收窄；要求延长已有授权时需本人重新确认。
-
-3. CLI 默认从 `CODEX_THREAD_ID` 区分请求会话。其他客户端缺少该变量时，用 `--session <本次任务的稳定标签>`，后续同一任务沿用这个标签。令牌由 CLI 自动取用。收到 stderr 事件 `{"event":"approval_required"}` 时，提醒用户去 Mac 上的 CordisS 授权窗操作，**继续等待原命令**。账号登录和私密空间解锁由本人完成。密码和恢复码只在可信客户端中处理；工具参数、聊天和终端输出都不接收这些秘密。
-
-4. 等待进程完成。成功 JSON 含 `uploaded: true`、`bytes`、`name`、`folder` 及 `expires`（Unix 秒），核对大小再报告。授权仅限本实例、该账号、会话和所选空间的指定目录内新增文件。到期时已受理的那一份文件仍可加密、收完并提交；到期后新增文件会触发重新授权。多个文件逐个调用即可。
-
-可信客户端的 JavaScript SDK 在已登录的 CordisS 账号下调用 `createVaultClient({ request }).unlockSpace(password, { signal })`，返回密码所对应的文件空间。通过 Agent 上传使用上述 CLI 和本机密码窗。
-
-## 遇到问题
-
-- `cancelled` 或 `credentials`：用户取消或解锁失败。停止本次任务，让用户决定是否重试。
-- 旧版第二个空间在更新后的网页里按原入口成功打开一次后，就能单独凭该空间密码上传。首个空间和新版新建的空间可直接使用。
-- `authorization_changed` 表示排队中的上传遇到了另一次空间选择。请用户确认该文件的目的地，然后用 `--choose-space` 再发起。
-- `ambiguous_password` 表示旧数据中有空间使用了相同密码。请所有者在网页用对应的恢复码改为独立密码，再上传。
-- `folder_missing`：请核对目标目录或由用户在私密空间创建后再试。`duplicate`：目标重名，请用户选择新文件名。
-- `account_denied`：请核对 CordisS 账号和私密空间权限。`helper_unavailable`：检查这台 Mac 的上传助手是否已安装并在当前登录用户下注册。
-- 连接中断、`conflict` 或提交结果不确定时，请用户在私密空间核对目标文件，再决定是否重试。上传助手不提供浏览、下载、覆盖和删除接口。
-
-要撤销该会话在指定目录的授权：
+下例使用 curl 和 Python 3 标准库。也可以用任何支持 HTTPS 的客户端。把文件路径换成用户实际指定的路径。可按需设置 `VAULT_FOLDER`、`AGENT_LABEL` 和 `TTL_SECONDS`。
 
 ```sh
-"$HOME/.local/bin/cordiss-vault-upload" revoke --folder "/收件箱"
+SITE='https://192.0.2.10:8443'
+API="$SITE/v1/plugins/private-vault/agent"
+FILE='/本机/要上传的文件.pdf'
+VAULT_FOLDER=${VAULT_FOLDER:-/}
+AGENT_LABEL=${AGENT_LABEL:-文件上传会话}
+umask 077
+RUN=$(mktemp -d)
+python3 - "$FILE" "$VAULT_FOLDER" "$AGENT_LABEL" "${TTL_SECONDS:-}" > "$RUN/request.json" <<'PY'
+import json, os, sys
+file, folder, label, ttl = sys.argv[1:]
+body = dict(client=label, folder=folder, name=os.path.basename(file), size=os.path.getsize(file))
+if ttl:
+    body['ttl_seconds'] = int(ttl)
+print(json.dumps(body))
+PY
+curl --noproxy '*' -fsS -H 'Content-Type: application/json' --data-binary @"$RUN/request.json" \
+  "$API/requests" -o "$RUN/challenge.json"
+python3 - "$RUN" "$SITE" <<'PY'
+import json, pathlib, re, sys, urllib.parse
+run = pathlib.Path(sys.argv[1])
+reply = json.loads((run/'challenge.json').read_text())
+url = urllib.parse.urlsplit(reply['verification_uri'])
+assert (url.scheme, url.netloc) == ('https', urllib.parse.urlsplit(sys.argv[2]).netloc)
+assert re.fullmatch(r'/app/plugins/private-vault/authorize/[0-9a-f]{64}', url.path) and not url.query and not url.fragment
+(run/'device.header').write_text('Authorization: Bearer '+reply['device_code']+'\n')
+print('本会话工作目录', str(run))
+print(reply['verification_uri'], reply['user_code'])
+PY
 ```
 
-如果使用了 `--session`，撤销时指定相同标签。所有者也可以在 Mac 菜单栏的上传助手中撤销全部授权。在另一台设备上工作时，需要该设备有受信任的本地助手和可用的图形会话。
+打开刚才打印的授权链接并告知核对码。若工具每次启动独立 shell，请在后续调用恢复同一个 `RUN` 绝对路径、`API` 和 `FILE`。在可继续等待的进程中轮询这份申请，等本人操作完毕。
+
+```sh
+umask 077
+while :; do
+  STATUS=$(curl --noproxy '*' -sS -o "$RUN/token.json" -w '%{http_code}' -X POST \
+    -H @"$RUN/device.header" "$API/token") || break
+  case "$STATUS" in
+    200) break ;;
+    202) sleep 2 ;;
+    *) break ;;
+  esac
+done
+```
+
+仅在 `STATUS=200` 时继续。以下脚本把 token 和请求头写入私有文件，只输出上传回执。
+
+```sh
+umask 077
+python3 - "$RUN" "$FILE" <<'PY'
+import json, pathlib, sys, urllib.parse, uuid
+run, file = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+token = json.loads((run/'token.json').read_text())['access_token']
+(run/'access.header').write_text('Authorization: Bearer '+token+'\n')
+(run/'name.header').write_text('X-Upload-Name: '+urllib.parse.quote(file.name, safe='')+'\n')
+(run/'upload-id').write_text(uuid.uuid4().hex)
+PY
+curl --noproxy '*' --fail-with-body -sS -H @"$RUN/access.header" -H @"$RUN/name.header" \
+  --upload-file "$FILE" "$API/files/$(cat "$RUN/upload-id")"
+```
+
+同一 token 传下一份文件时换文件名头和请求 ID。**重试同一次传输时沿用同一个 token、文件、文件名头和请求 ID**，不要重新执行生成 ID 的步骤。成功返回 201，确认先前已完成的重试返回 200 和 `replayed:true`。文件名头使用 UTF-8 百分号编码，普通磁盘文件的长度由 curl 提供。对已知长度的分块请求可另传 `X-Upload-Size`。
+
+## 生命周期与失败处理
+
+- token 只对授权的账号、空间和目录新增文件。到期后新的上传返回 401。到期前服务端已受理的那一份仍可传完。NAS 重启、账号退出、停用或权限收回后应重新授权。明确撤销会停止在途传输。
+- 用户拒绝时停止，领取结果为 `403 access_denied`。待批准请求有效 10 分钟，过期返回 410。文件上传前若需选择另一个空间，请新建请求，让用户重新输入对应密码。
+- `409 upload_in_progress` 表示同一请求还在传，稍后用原 ID 重试。`409 upload_id_conflict` 表示该 ID 已用于不同的文件信息。提交结果不明且原 token 已过期时，先请所有者核对文件，再决定是否重传。`507 capacity` 需要处理实际存储容量或配额。
+- NAS 在内存里接收 HTTPS 原始字节，逐块加密后才写入持久存储。回执表示密文已提交。打开目标空间时自动登记到文件列表，无须再次传输文件。重名保留两份，例如 `照片 (2).jpg`。若已授权的文件夹被删除，接收时会恢复原路径。若路径被同名文件占用，移走该文件后重新打开空间即可。
+- 旧版创建的第二个空间需先在新版私密空间网页按原入口成功打开一次，登记后即可只用该空间自己的密码授权。账号登录和空间密码属于不同步骤。
+- 用户可重新打开原授权链接撤销，也可由发起方执行 `curl --noproxy '*' -fsS -X POST -H @"$RUN/access.header" "$API/revoke"`。取消尚未批准的请求时换成 `device.header`。撤销后删除本会话不再使用的私有凭据文件。
+- LAN 设备需能验证站点 HTTPS 证书。使用私有 CA 时，可给 curl 传 `--cacert /可信来源/局域网根证书.pem`。上传凭据仅发往原 HTTPS 源站。

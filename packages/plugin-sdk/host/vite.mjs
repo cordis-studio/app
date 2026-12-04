@@ -16,8 +16,9 @@ const sharedDependencies = ['react', 'react/jsx-runtime', 'react/jsx-dev-runtime
 const privateRuntime = /^(?:react|react-dom|cordis|radix-ui|@radix-ui\/[^/]+|@?shadcn(?:-ui)?)(?:\/|$)/
 const bundledRuntime = /\/node_modules\/(?:react|react-dom|cordis|radix-ui|@radix-ui\/[^/]+|@?shadcn(?:-ui)?)\//
 
-export function sharedPluginRuntime({ hostUi }) {
+export function sharedPluginRuntime({ hostUi, hostHtml }) {
   if (!isAbsolute(hostUi)) throw new TypeError('hostUi must be an absolute filename')
+  if (hostHtml !== undefined && !isAbsolute(hostHtml)) throw new TypeError('hostHtml must be an absolute filename')
   const modules = Object.entries({ ...sdkEntrypoints, ui: hostUi }).map(([name, file]) => ({
     file,
     specifier: namespace + name,
@@ -39,7 +40,8 @@ export function sharedPluginRuntime({ hostUi }) {
     },
     transformIndexHtml: {
       order: 'post',
-      handler(_, { bundle, server }) {
+      handler(_, { bundle, server, filename }) {
+        if (hostHtml && filename !== hostHtml) return
         if (!bundle && !server) return
         const imports = Object.fromEntries(modules.map(module => {
           if (server) return [module.specifier, config.base + '@fs' + module.file]

@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { installAgentUploads } from './agent-uploads.js'
 import { ACTION_PERMISSION, MAX_OBJECT_BYTES, MAX_REMOVE_IDS, ROOT_ID, isObjectId } from './protocol.js'
 
 const maxEncodedBytes = Math.ceil((MAX_OBJECT_BYTES * 4) / 3)
@@ -211,13 +212,14 @@ export function createVaultActionHandler(storage, { signal: lifetimeSignal } = {
 export default {
   name: 'private-vault',
   inject: ['platformActions', 'platformRoutes', 'platformVaultStorage'],
-  apply(ctx) {
+  apply(ctx, config = {}) {
     const storage = ctx.platformVaultStorage
     if (!validStore(storage)) throw new Error('Private vault requires platformVaultStorage v1')
 
     const controller = new AbortController()
     ctx.effect(() => () => controller.abort(), 'private vault request lifetime')
     const handler = createVaultActionHandler(storage, { signal: controller.signal })
+    if (config?.agentUploads) installAgentUploads(ctx, config.agentUploads)
     ctx.platformActions.register('objects', actionDescriptor, handler)
     ctx.platformRoutes.register('objects', {
       method: 'POST',
