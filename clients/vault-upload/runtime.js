@@ -18,7 +18,7 @@ globalThis.vaultDrop = Object.freeze({
     opening.set(key, controller)
     let layer
     try {
-      const client = createVaultClient({ request: async (input, { signal, readKind }) => {
+      const client = createVaultClient({ receiveAgentUploads: false, request: async (input, { signal, readKind }) => {
         signal?.throwIfAborted()
         const result = await bridge({ op: 'object', key, input, ...(readKind && { readKind }) })
         signal?.throwIfAborted()

@@ -99,7 +99,7 @@ async function passwordKey(password, salt) {
   }
 }
 
-function importMaster(raw) {
+export function importMaster(raw) {
   requireVaultCrypto()
   return crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveBits', 'deriveKey'])
 }
@@ -111,6 +111,27 @@ function derive(...labels) {
 function deriveAes(master, ...labels) {
   requireVaultCrypto()
   return crypto.subtle.deriveKey(derive(...labels), master, aes, false, ['encrypt', 'decrypt'])
+}
+
+export async function uploadMailboxProof(master) {
+  return new Uint8Array(await crypto.subtle.deriveBits(derive('agent-upload-mailbox-proof'), master, 256))
+}
+
+export async function mailboxFromProof(proof) {
+  return bytesToId(new Uint8Array(await crypto.subtle.deriveBits(derive('agent-upload-mailbox-id'), await importMaster(proof), 256)))
+}
+
+export async function uploadMailbox(master) {
+  const proof = await uploadMailboxProof(master)
+  try { return await mailboxFromProof(proof) } finally { proof.fill(0) }
+}
+
+export async function uploadWriter(master, grant) {
+  return new Uint8Array(await crypto.subtle.deriveBits(derive('agent-upload-writer', grant), master, 256))
+}
+
+export function uploadBindingKey(master, grant) {
+  return deriveAes(master, 'agent-upload-owner-binding', grant)
 }
 
 export async function nextHead(master) {

@@ -4,6 +4,7 @@ import {
   matchingEnvelope, randomId, recoverEnvelope, requireDifferentPassword, requireVaultCrypto, seal, unseal,
 } from './crypto.js'
 import { createSpaceRoutes } from './space-routes.js'
+import { fileMaterial, isUploadFile, prepareUpload, receiveUploads } from './agent-inbox.js'
 import {
   CHUNK_BYTES, DERIVED_CHUNKS, createDirectory, createFile, directoryEntries, indexValue, moveEntries, planImport,
   publicMetadata, readTree, requireEntryName, requireUniqueName, subtree,
@@ -53,7 +54,7 @@ function opaqueVersion(value) {
   return value
 }
 
-export function createVaultClient({ request }) {
+export function createVaultClient({ request, receiveAgentUploads = true }) {
   if (typeof request !== 'function') throw new TypeError('A vault request function is required')
 
   async function call(input, signal, readKind) {
@@ -199,6 +200,20 @@ export function createVaultClient({ request }) {
       await transact(signal, ({ commit }) => commitAndConfirm(commit, indexId, version, encrypted, signal, remove))
     }
 
+    async function syncIncoming(viewOnlyFallback = false, initialTree) {
+      if (!receiveAgentUploads) return
+      const { master, key } = activeKeys()
+      return receiveUploads({ master, signal, get, viewOnlyFallback,
+        readIndex: () => {
+          const current = initialTree
+          initialTree = undefined
+          return current ?? readIndex(indexId, key, signal)
+        },
+        publish: (version, entries) => publishIndex(key, version, entries),
+        compact: (id, version, data) => transact(signal, ({ commit }) => commitAndConfirm(commit, id, version, data, signal)),
+      })
+    }
+
     async function moveMany(ids, parentId = null) {
       const { key } = activeKeys()
       const tree = await readIndex(indexId, key, signal)
@@ -209,10 +224,18 @@ export function createVaultClient({ request }) {
 
     const layer = {
       lock,
-      async list(parentId = null) {
-        const tree = await readIndex(indexId, activeKeys().key, signal)
+      async prepareAgentUpload(grant, folder = '/') {
+        const { master, key } = activeKeys()
+        const tree = await readIndex(indexId, key, signal)
+        const binding = await prepareUpload(master, grant, folder, tree)
         assertActive(signal)
-        return directoryEntries(tree, parentId).map(publicMetadata)
+        return binding
+      },
+      async list(parentId = null) {
+        const original = readIndex(indexId, activeKeys().key, signal)
+        const [tree, incoming] = await Promise.all([original, syncIncoming(true, original)])
+        assertActive(signal)
+        return directoryEntries(incoming ?? tree, parentId).map(publicMetadata)
       },
       async mkdir(name, parentId = null) {
         const { key } = activeKeys()
@@ -269,11 +292,13 @@ export function createVaultClient({ request }) {
       },
       async download(id) {
         const { key, master } = activeKeys()
-        const { byId } = await readIndex(indexId, key, signal)
-        const file = byId.get(id)
+        let tree = await readIndex(indexId, key, signal)
+        if (!tree.byId.has(id) && isUploadFile(id)) tree = await syncIncoming(true) ?? tree
+        const file = tree.byId.get(id)
         if (file?.kind !== 'file') throw new VaultError('missing')
-        let chunkKey = await fileKey(master, file.id)
-        let chunkAddressMaster = file.chunkScheme === DERIVED_CHUNKS ? master : undefined
+        const content = await fileMaterial(master, file, get, signal)
+        let chunkKey = await fileKey(content.master, file.id)
+        let chunkAddressMaster = file.chunkScheme === DERIVED_CHUNKS ? content.master : undefined
         assertActive(signal)
 
         let ordinal = 0
@@ -327,6 +352,7 @@ export function createVaultClient({ request }) {
         }, { highWaterMark: 0 })
       },
       async remove(id) {
+        await syncIncoming()
         const { key, master } = activeKeys()
         const tree = await readIndex(indexId, key, signal)
         const { entries, files } = subtree(tree, id)
@@ -334,6 +360,11 @@ export function createVaultClient({ request }) {
         await transact(signal, async ({ stageRemove, commit }) => {
           let remove = []
           for (const file of files) {
+            const content = await fileMaterial(master, file, get, signal)
+            if (content.sidecar) {
+              if (remove.length === MAX_REMOVE_IDS) { await stageRemove(remove); remove = [] }
+              remove.push(content.sidecar)
+            }
             const count = Math.ceil(file.size / CHUNK_BYTES)
             for (let ordinal = 0; ordinal < count; ordinal++) {
               assertActive(signal)
@@ -342,7 +373,7 @@ export function createVaultClient({ request }) {
                 remove = []
               }
               const chunkId = file.chunkScheme === DERIVED_CHUNKS
-                ? await derivedChunkId(master, file.id, ordinal)
+                ? await derivedChunkId(content.master, file.id, ordinal)
                 : file.chunks[ordinal]
               remove.push(chunkId)
             }

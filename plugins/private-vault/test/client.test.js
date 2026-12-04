@@ -98,11 +98,14 @@ test('outer unlock and file listing do not query the inner layer; account and la
   requests.length = 0
   const reopened = await alice.client.unlockOuter(outerPassword)
   assert.deepEqual(await reopened.list(), [publicFile])
-  assert.deepEqual(requests.map(input => input.op), ['get', 'get', 'get'])
+  assert.deepEqual(requests.map(input => input.op), ['get', 'get', 'get', 'get'])
   assert.equal(requests[0].id, 'root')
   assert.equal(requests[1].id, requests[2].id)
+  const mailbox = requests[3].id
+  assert.notEqual(mailbox, requests[1].id)
   assert.equal(await reopened.inspectNext(), true)
-  assert.notEqual(requests[3].id, requests[1].id)
+  assert.notEqual(requests[4].id, requests[1].id)
+  assert.notEqual(requests[4].id, mailbox)
   await assert.rejects(reopened.unlockNext(outerPassword), hasCode('credentials'))
   await assert.rejects(reopened.download(privateFile.id), hasCode('missing'))
   const openedInner = await reopened.unlockNext(innerPassword)

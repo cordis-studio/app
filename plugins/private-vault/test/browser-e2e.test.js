@@ -482,7 +482,8 @@ test('browser setup, locale changes, hidden entry, isolation, download and recov
   })
   await waitText(refreshedName)
   const refreshInputs = requestBodies.slice(requestsBeforeRefresh).map(body => JSON.parse(body))
-  assert.deepEqual(refreshInputs.map(input => input.op), ['get'])
+  assert.deepEqual(refreshInputs.map(input => input.op), ['get', 'get'])
+  assert.equal(new Set(refreshInputs.map(input => input.id)).size, 2, 'one index and one same-space upload mailbox check')
 
   await chrome.evaluate(() => {
     const fetchOriginal = window.fetch

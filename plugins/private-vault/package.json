@@ -13,6 +13,7 @@
   },
   "files": [
     "handbook",
+    "agent-inbox.js",
     "server.js",
     "protocol.js",
     "client.js",
