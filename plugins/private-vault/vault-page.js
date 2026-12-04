@@ -19,7 +19,7 @@ function VaultButton({ Button = FallbackButton, ...props }) {
   return h(Button, { type: 'button', variant: 'outline', className: 'vault-button', ...props })
 }
 
-function VaultGlyph({ size = 20, className, strokeWidth = 1.75 }) {
+export function VaultGlyph({ size = 20, className, strokeWidth = 1.75 }) {
   return h('svg', { className, width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
   h('rect', { x: 4, y: 11, width: 16, height: 10, rx: 2 }),
@@ -104,7 +104,10 @@ function CredentialField({ field, label, autoComplete, initialRef, disabled, err
       spellCheck: false, autoCapitalize: 'none' }))
 }
 
-function Credentials({ mode, level, busy, error, onSubmit, onRecover, onCreate, onBack, onCryptoIssue, Button, Feedback, Notification, t }) {
+export function Credentials({
+  mode, level, busy, error, onSubmit, onRecover, onCreate, onBack, onCryptoIssue,
+  Button, Feedback, Notification, t, fieldLabel, submitText, backText, credentialAutoComplete,
+}) {
   const first = useRef(null)
   const messageId = useId()
   const setupTitleId = useId()
@@ -119,9 +122,9 @@ function Credentials({ mode, level, busy, error, onSubmit, onRecover, onCreate, 
   const setup = mode === 'setup'
   const keypad = !recover && !keyboard
   const pinStep = confirming ? confirmation : digits
-  const passwordLabel = t(recover ? 'vault.field.newPassword' : setup ? 'vault.field.setPassword' : 'vault.field.password')
-  const pinLabel = t(setup ? (confirming ? 'vault.field.repeatPassword' : 'vault.field.setPassword') : 'vault.field.password')
-  const submitLabel = t(recover ? 'vault.action.recover' : unlock ? 'vault.action.unlock' : 'vault.action.create')
+  const passwordLabel = fieldLabel ?? t(recover ? 'vault.field.newPassword' : setup ? 'vault.field.setPassword' : 'vault.field.password')
+  const pinLabel = fieldLabel ?? t(setup ? (confirming ? 'vault.field.repeatPassword' : 'vault.field.setPassword') : 'vault.field.password')
+  const submitLabel = submitText ?? t(recover ? 'vault.action.recover' : unlock ? 'vault.action.unlock' : 'vault.action.create')
   const errorText = mismatch || error ? t(mismatch ? 'vault.password.mismatch' : error) : undefined
   const pinReady = digits.length === 6 && (unlock || confirmation.length === 6)
 
@@ -226,7 +229,7 @@ function Credentials({ mode, level, busy, error, onSubmit, onRecover, onCreate, 
         : h(VaultButton, { Button, key: digit, onClick: () => append(digit), disabled: busy || pinStep.length === 6 }, digit)),
       h(VaultButton, { Button, 'aria-label': t('vault.action.eraseDigit'), disabled: busy || !pinStep.length && !confirming, onClick: erase }, '⌫')))
     : h(CredentialField, { key: 'password', field: 'password', label: passwordLabel,
-      autoComplete: unlock ? 'current-password' : 'new-password', initialRef: recover ? undefined : first, disabled: busy,
+      autoComplete: credentialAutoComplete ?? (unlock ? 'current-password' : 'new-password'), initialRef: recover ? undefined : first, disabled: busy,
       hintId: setup ? setupHintId : undefined,
       errorId: ['vault.password.requirements', 'vault.password.independent', 'vault.error.unlock'].includes(error) ? messageId : undefined }),
   !unlock && !keypad && h(CredentialField, { field: 'confirm', label: t(recover ? 'vault.field.confirmNewPassword' : 'vault.field.repeatPassword'),
@@ -237,9 +240,9 @@ function Credentials({ mode, level, busy, error, onSubmit, onRecover, onCreate, 
   busy && h(Feedback, { kind: 'status' }, t('vault.status.working')),
   h('div', { className: 'vault-credential-actions' },
     h(VaultButton, { Button, type: 'submit', variant: 'default', disabled: busy || keypad && !pinReady }, submitLabel),
-    unlock && h(VaultButton, { Button, onClick: onRecover, disabled: busy }, t('vault.action.recover')),
+    unlock && onRecover && h(VaultButton, { Button, onClick: onRecover, disabled: busy }, t('vault.action.recover')),
     unlock && onCreate && h(VaultButton, { Button, onClick: onCreate, disabled: busy }, t('vault.action.create')),
-    onBack && h(VaultButton, { Button, variant: 'ghost', onClick: onBack, disabled: busy }, t('vault.action.back'))),
+    onBack && h(VaultButton, { Button, variant: 'ghost', onClick: onBack, disabled: busy }, backText ?? t('vault.action.back'))),
   !recover && h(VaultButton, { Button, variant: 'ghost', disabled: busy, onClick: () => {
     resetPin()
     setMismatch(false)

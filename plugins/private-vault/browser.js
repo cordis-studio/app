@@ -1,10 +1,10 @@
 import { createElement, useSyncExternalStore } from 'react'
 import { createVaultClient } from './client.js'
 import { vaultMessages } from './messages.js'
-import { VaultPage } from './vault-page.js'
+import { Credentials, VaultGlyph, VaultPage } from './vault-page.js'
 import './vault.css'
 
-export { VaultPage }
+export { Credentials as VaultCredentials, VaultGlyph, VaultPage }
 export { registerVaultFileActions } from './file-action-panel.js'
 export { vaultMessages as messages, useDefaultVaultTranslation } from './messages.js'
 

@@ -28,7 +28,7 @@ test(
     const directory = await mkdtemp(join(tmpdir(), 'cordiss-agent-upload-'))
     const username = 'fixture-owner',
       accountKey = id(),
-      firstKey = id(),
+      firstKey = '582619',
       peerKey = id()
     let app, browser, origin, base
     async function start() {
@@ -99,6 +99,11 @@ test(
       data: { username, password: accountKey },
     })
     assert.equal(login.status(), 200)
+    const appearance = await context.request.post(origin + '/v1/system/preferences', {
+      headers: { Origin: origin },
+      data: { subjectId: authenticated.ownerId, patch: { theme: 'gray' } },
+    })
+    assert.equal(appearance.status(), 200)
     const secretsOnWire = []
     context.on('request', (request) => {
       const body = request.postDataBuffer()
@@ -124,17 +129,56 @@ test(
       fetch(challenge.token_endpoint, { method: 'POST', headers: bearer(challenge.device_code) })
     async function approve(challenge, password, ttl, testWrong = false) {
       const p = await context.newPage()
+      if (testWrong) await p.setViewportSize({ width: 320, height: 680 })
       const nav = await p.goto(challenge.verification_uri)
       assert.equal(nav.headers()['x-frame-options'], 'DENY')
       await p.getByText(challenge.user_code, { exact: true }).waitFor()
+      const pin = p.getByRole('group', { name: '目标空间密码' })
+      await pin.waitFor()
+      await p.waitForFunction(() => document.documentElement.dataset.theme === 'gray')
+      assert.equal(await p.getByRole('button', { name: '允许上传' }).isDisabled(), true)
       if (testWrong) {
-        await p.getByLabel('目标空间密码').fill('incorrect fixture password')
+        const validity = p.getByRole('combobox', { name: '有效期' })
+        assert.match(await validity.textContent(), /30 分钟/)
+        await validity.click()
+        await p.getByRole('option', { name: '1 小时' }).click()
+        assert.match(await validity.textContent(), /1 小时/)
+        await validity.click()
+        await p.getByRole('option', { name: '30 分钟' }).click()
+        assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true)
+        const keySizes = await p.locator('.vault-keypad button').evaluateAll(buttons =>
+          buttons.every(button => button.getBoundingClientRect().height >= 44))
+        assert.equal(keySizes, true)
+        await p.locator('.vault-keypad').getByRole('button', { name: '1', exact: true }).click()
+        await p.getByRole('button', { name: '使用键盘输入' }).click()
+        assert.equal(await p.getByLabel('目标空间密码').inputValue(), '')
+        await p.getByRole('button', { name: '使用数字键盘' }).click()
+        assert.equal(await pin.locator('output').getAttribute('data-length'), '0')
+        for (const digit of '654321') await p.locator('.vault-keypad').getByRole('button', { name: digit, exact: true }).click()
+        await p.getByRole('button', { name: '删除一位' }).click()
+        assert.equal(await pin.locator('output').getAttribute('data-length'), '5')
+        await p.locator('.vault-keypad').getByRole('button', { name: '1', exact: true }).click()
         await p.getByRole('button', { name: '允许上传' }).click()
-        await p.getByText(/密码未能打开/).waitFor()
+        await p.getByRole('alert').waitFor()
+        assert.match(await p.getByRole('alert').textContent(), /密码未能打开/)
+        assert.equal(await pin.locator('output').getAttribute('data-length'), '0')
         assert.equal((await poll(challenge)).status, 202)
       }
-      if (ttl) await p.getByLabel('有效期', { exact: true }).fill(ttl)
-      await p.getByLabel('目标空间密码').fill(password)
+      if (ttl) {
+        if (ttl === '2s') assert.match(await p.getByRole('combobox', { name: '有效期' }).textContent(), /90 秒/)
+        await p.getByRole('combobox', { name: '有效期' }).click()
+        await p.getByRole('option', { name: '自定义' }).click()
+        await p.getByLabel('自定义有效期').fill(ttl)
+      }
+      if (/^\d{6}$/.test(password)) {
+        await pin.focus()
+        await p.keyboard.type(password)
+        assert.equal(await pin.locator('output').getAttribute('data-length'), '6')
+      } else {
+        await p.getByRole('button', { name: '使用键盘输入' }).click()
+        const input = p.getByLabel('目标空间密码')
+        await input.fill(password)
+      }
       await p.getByRole('button', { name: '允许上传' }).click()
       await p.getByRole('button', { name: '撤销上传授权' }).waitFor()
       await p.close()
@@ -148,6 +192,15 @@ test(
     assert.equal((await poll(A)).status, 202)
     const grantA = await approve(A, firstKey, undefined, true)
     assert.ok(grantA.expires_in >= 1790 && grantA.expires_in <= 1800)
+    const appearanceFailure = await challenge('appearance fallback')
+    const fallbackPage = await context.newPage()
+    await fallbackPage.route('**/v1/system/preferences', route => route.abort())
+    await fallbackPage.goto(appearanceFailure.verification_uri)
+    await fallbackPage.getByRole('group', { name: '目标空间密码' }).waitFor()
+    await fallbackPage.getByRole('button', { name: '拒绝' }).click()
+    await fallbackPage.getByText('该请求已结束。').waitFor()
+    assert.equal((await poll(appearanceFailure)).status, 403)
+    await fallbackPage.close()
     const name = '实际 curl 文件.bin',
       contents = randomBytes(1024 * 1024 + 41)
     const local = join(directory, 'synthetic-source')

@@ -6,8 +6,8 @@ body {
   margin: 0;
 }
 main {
-  width: min(100% - 32px, 480px);
-  margin: clamp(16px, 7vh, 72px) auto;
+  width: min(100% - 32px, 820px);
+  margin: clamp(16px, 5vh, 48px) auto;
   padding: clamp(20px, 5vw, 32px);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -38,6 +38,12 @@ dl {
   border-block: 1px solid var(--border);
   padding: 16px 0;
 }
+.approval-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 24rem);
+  align-items: start;
+  gap: 32px;
+}
 dd {
   margin: 0;
   overflow-wrap: anywhere;
@@ -55,7 +61,7 @@ label {
   font-weight: 600;
 }
 input,
-button,
+button:not(.vault-button),
 a.primary {
   font: inherit;
   color: inherit;
@@ -95,6 +101,22 @@ button:disabled {
 .actions {
   margin-top: 20px;
 }
+#approval-credentials {
+  margin: 0 auto;
+}
+#duration-control .cordiss-select-trigger {
+  width: 100%;
+}
+.approval-credential-feedback {
+  color: var(--destructive, #9e2525);
+  font-size: 0.875rem;
+}
 [hidden] {
   display: none !important;
+}
+@media (max-width: 680px) {
+  .approval-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
 }
