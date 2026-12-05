@@ -44,9 +44,7 @@ test('local settings opt into a read-only loopback slot without replacing a conf
   })
   const validate = plugin.Config['~standard'].validate
   assert.deepEqual(validate().value.services, [])
-  assert.equal(validate().value.agentSelectEnabled, false)
-  assert.equal(validate({ agentSelectEnabled: true }).value.agentSelectEnabled, true)
-  assert.ok(validate({ agentSelectEnabled: 'true' }).issues)
+  assert.ok(validate({ agentSelectEnabled: true }).issues)
   assert.deepEqual(validate({ localPort: 9091 }).value.services, [])
   for (const config of [{ localPort: 65536 }, { localPort: 0 }, { localEnabled: 'true' }]) assert(validate(config).issues)
   const named = { id: 'local-mihomo', label: 'Configured', url: 'https://home.invalid/' }
@@ -235,12 +233,12 @@ test('standalone plugin projects real controller state and authorizes selector c
   assert.equal(agentServices.body.result.canConfigure, false)
   assert.equal(agentServices.body.result.services[0].manageable, false)
   assert.equal((await action('status', { service: 'home' }, 'other', { Authorization: 'Bearer fixture-other-key' })).status, 403)
-  assert.equal((await action('select', selection, 'owner', { Authorization: 'Bearer fixture-key' })).status, 404)
+  assert.equal((await action('select', selection, 'owner', { Authorization: 'Bearer fixture-key' })).status, 403)
   const catalog = await (await fetch(origin + '/v1/actions', { headers: { Authorization: 'Bearer fixture-key' } })).json()
-  for (const name of ['services', 'status', 'nodes', 'runtime', 'node-view']) {
+  for (const name of ['services', 'status', 'nodes', 'runtime', 'node-view', 'select']) {
     assert.ok(catalog.actions.some(entry => entry.id === 'proxy-services.' + name))
   }
-  for (const name of ['select', 'logs', 'connections', 'rules']) {
+  for (const name of ['agent-selection', 'agent-selection-set', 'logs', 'connections', 'rules']) {
     assert.equal(catalog.actions.some(entry => entry.id === 'proxy-services.' + name), false)
   }
   revokeDuringStatus = true
@@ -250,33 +248,4 @@ test('standalone plugin projects real controller state and authorizes selector c
   await drop()
   assert.equal((await action('services', {})).status, 404)
 
-  const dropAgentControl = await mountServerPlugin(host, manifest, backend, {
-    grants: manifest.permissions,
-    config: { services: [
-      { id: 'home', label: 'Home controller', url: 'http://127.0.0.1:' + controller.address().port + '/control',
-        managed: true, secretEnv, subjects: ['owner', 'reader'] },
-    ], refreshSeconds: 30, agentSelectEnabled: true },
-  })
-  const enabledServices = await action('services', {}, 'owner', { Authorization: 'Bearer fixture-key' })
-  assert.equal(enabledServices.body.result.services[0].manageable, true)
-  assert.equal(enabledServices.body.result.canConfigure, false)
-  const enabledCatalog = await (await fetch(origin + '/v1/actions', { headers: { Authorization: 'Bearer fixture-key' } })).json()
-  assert.ok(enabledCatalog.actions.some(entry => entry.id === 'proxy-services.select'))
-  assert.equal((await action('select', { ...selection, expectedCurrent: nextNode, node: initial },
-    'reader', { Authorization: 'Bearer fixture-view-key' })).status, 403)
-  assert.equal((await action('select', { ...selection, expectedCurrent: initial, node: initial },
-    'owner', { Authorization: 'Bearer fixture-key' })).status, 409)
-  revokeOnPreflight = true
-  assert.equal((await action('select', { ...selection, expectedCurrent: nextNode, node: initial },
-    'owner', { Authorization: 'Bearer fixture-key' })).status, 403)
-  assert.equal(changed, 1)
-  revokeOnPreflight = false
-  allowOperator = true
-  assert.deepEqual(await action('select', { ...selection, expectedCurrent: nextNode, node: initial },
-    'owner', { Authorization: 'Bearer fixture-key' }), {
-    status: 200, body: { result: { group: groupName, current: initial } },
-  })
-  assert.equal(changed, 2)
-  assert.equal((await action('runtime-setting', {}, 'owner', { Authorization: 'Bearer fixture-key' })).status, 404)
-  await dropAgentControl()
 })

@@ -33,6 +33,32 @@ export function createRuntimePage(React, ui, { ResourceFeedback, LocalSettings }
     </Popover>
   }
 
+  function AgentAccess({ t, seconds }) {
+    const id = useId()
+    const resource = useProxyResource(React, 'agent-selection', { seconds })
+    const mutation = useProxyMutation(React, error => {
+      resource.refresh()
+      return t(error.code === 'engine_conflict' ? 'changed' : error.status === 403 ? 'noAccess' : 'writeFailed')
+    })
+    const value = resource.value
+    return <>
+      <ResourceFeedback resource={resource} t={t} />
+      {value && <ul className="proxy-services-list">
+        <li className="proxy-services-row proxy-services-item">
+          <Settings size={17} />
+          <div className="proxy-services-row-primary">
+            <label htmlFor={id}>{t('agentProxySelection')}</label>
+            <small>{t('agentProxySelectionHelp')}</small>
+          </div>
+          <Switch id={id} aria-label={t('agentProxySelection')} checked={value.enabled}
+            disabled={!value.persistent || Boolean(resource.problem) || mutation.pending}
+            onCheckedChange={enabled => void mutation.run('agent-selection-set', { enabled, expected: value.enabled }, resource.refresh)} />
+        </li>
+      </ul>}
+      {mutation.error && <StatusMessage kind="error">{mutation.error}</StatusMessage>}
+    </>
+  }
+
   function Form({ value, policy, service, choices, select, t, refresh, stale, policyResource }) {
     const formId = useId()
     const navigation = ui.useWorkspaceNavigation?.()
@@ -162,6 +188,7 @@ export function createRuntimePage(React, ui, { ResourceFeedback, LocalSettings }
       {needPolicy && <ResourceFeedback resource={policyResource} t={t} />}
       {(!needPolicy || policyResource.value) && <Form value={value} policy={policyResource.value} service={service} choices={choices}
         select={select} t={t} refresh={refresh} stale={stale} policyResource={policyResource} />}
+      {service.manageable && <AgentAccess t={t} seconds={seconds} />}
       {service.owned && service.manageable && service.localPlatform && <LocalSettings service={service.id} seconds={seconds} t={t} />}
     </>
   }

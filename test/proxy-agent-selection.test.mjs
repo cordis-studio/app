@@ -8,6 +8,7 @@ import test from 'node:test'
 import identity, { openIdentityStore } from '@personal-platform/identity-plugin'
 import { mountServerPlugin } from '@cordiss/plugin-sdk/host/server'
 import { createHost, httpResponse } from '../src/host.js'
+import { openPluginState } from '../src/plugin-state.js'
 import proxy from '../plugins/proxy-services/server.js'
 
 const manifest = JSON.parse(await readFile(new URL('../plugins/proxy-services/cordiss.plugin.json', import.meta.url), 'utf8'))
@@ -23,7 +24,8 @@ test('an owner must opt in before an authorized API key can switch a managed pro
   const key = manager.createKey(session.principal, { name: 'agent-manager', permissions })
   const reader = manager.createKey(session.principal,
     { name: 'agent-reader', permissions: ['actions:discover', 'device:read'] })
-  let current = 'node-a', changes = 0, revokeOnRead = false
+  const state = await openPluginState(directory)
+  let current = 'node-a', changes = 0, revokeOnRead = false, disableOnRead = false
   const controllerSecret = 'synthetic-controller-secret'
   const envName = 'CORDISS_TEST_AGENT_SELECT_SECRET'
   const previous = process.env[envName]
@@ -34,6 +36,10 @@ test('an owner must opt in before an authorized API key can switch a managed pro
     if (req.url === '/version') return json({ version: 'fixture', meta: true })
     if (req.url === '/proxies' && req.method === 'GET') {
       if (revokeOnRead) { revokeOnRead = false; manager.revokeKey(session.principal, { id: key.key.id }) }
+      if (disableOnRead) {
+        disableOnRead = false
+        state.forPlugin('proxy-services').update(root => { root.agentProxySelection = false })
+      }
       return json({ proxies: { SELECT: { name: 'SELECT', type: 'Selector', now: current, all: ['node-a', 'node-b'] } } })
     }
     if (req.url === '/proxies/SELECT' && req.method === 'PUT') {
@@ -50,11 +56,12 @@ test('an owner must opt in before an authorized API key can switch a managed pro
   })
   controller.listen(0, '127.0.0.1')
   await once(controller, 'listening')
-  const host = await createHost()
+  const host = await createHost({ pluginState: state })
   let drop
   t.after(async () => {
     await drop?.()
     await host.close()
+    state.close()
     manager.close()
     controller.closeAllConnections()
     await new Promise(resolve => controller.close(resolve))
@@ -68,23 +75,40 @@ test('an owner must opt in before an authorized API key can switch a managed pro
   const config = { refreshSeconds: 30, services: [{ id: 'fixture', label: 'Fixture',
     url: 'http://127.0.0.1:' + controller.address().port, managed: true, secretEnv: envName,
     subjects: [account.id] }] }
-  async function install(enabled) {
+  async function install() {
     return mountServerPlugin(host, manifest, proxy, { grants: manifest.permissions,
-      config: { ...config, agentSelectEnabled: enabled } })
+      config })
   }
   const select = (token, expectedCurrent, node) => fetch(origin + '/v1/actions/proxy-services.select', {
     method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify({ input: { service: 'fixture', group: 'SELECT', node, expectedCurrent } }),
   })
-  drop = await install(false)
-  assert.equal((await select(key.token, 'node-a', 'node-b')).status, 404)
+  const owner = (name, input = {}) => fetch(origin + '/v1/actions/proxy-services.' + name, {
+    method: 'POST', headers: { Cookie: 'cordiss-session=' + session.token, Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ input }),
+  })
+  drop = await install()
+  assert.equal((await select(key.token, 'node-a', 'node-b')).status, 403)
   assert.equal(changes, 0)
-  await drop(); drop = await install(true)
+  const setting = await (await owner('agent-selection')).json()
+  assert.deepEqual(setting.result, { enabled: false, persistent: true })
+  assert.equal((await fetch(origin + '/v1/actions/proxy-services.agent-selection-set', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + key.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ input: { expected: false, enabled: true } }),
+  })).status, 404)
+  assert.equal((await owner('agent-selection-set', { expected: false, enabled: true })).status, 200)
+  assert.equal(state.forPlugin('proxy-services').read().agentProxySelection, true)
+  await drop(); drop = await install()
+  assert.equal((await (await owner('agent-selection')).json()).result.enabled, true)
   assert.equal((await select(reader.token, 'node-a', 'node-b')).status, 403)
   assert.equal((await select(key.token, 'wrong', 'node-b')).status, 409)
   assert.equal((await select(key.token, 'node-a', 'node-b')).status, 200)
   assert.equal(current, 'node-b')
   assert.equal(changes, 1)
+  disableOnRead = true
+  assert.equal((await select(key.token, 'node-b', 'node-a')).status, 403)
+  assert.equal(current, 'node-b')
+  assert.equal((await owner('agent-selection-set', { expected: false, enabled: true })).status, 200)
   revokeOnRead = true
   assert.equal((await select(key.token, 'node-b', 'node-a')).status, 403)
   assert.equal(current, 'node-b')

@@ -477,14 +477,13 @@ const connectionSchema = object({
 const ruleSchema = object({ index: counter, type: text(80), payload: nullable(text()), proxy: nullable(text()), disabled: boolean })
 const logSchema = object({ level: { enum: logLevels }, kind: { enum: logKinds }, time: text(40), message: nullable(text(1024)) })
 
-function registerActions(ctx, { services, refreshSeconds, fetcher, owned, agentSelectEnabled = false, probeUrl = latencyUrl }) {
+function registerActions(ctx, { services, refreshSeconds, fetcher, owned, agentSelectionEnabled, probeUrl = latencyUrl }) {
   const lifetime = new AbortController()
   ctx.effect(() => () => lifetime.abort())
   const mutating = new Set()
   const readLogs = logWatchers(fetcher, lifetime.signal, refreshSeconds)
   const actions = ctx.platformActions
-  const agentReadable = new Set(['services', 'status', 'nodes', 'runtime', 'node-view'])
-  if (agentSelectEnabled) agentReadable.add('select')
+  const agentReadable = new Set(['services', 'status', 'nodes', 'runtime', 'node-view', 'select'])
   const lockedSettings = owned ? ['tun', ...(owned.fixedMixedPort ? ['mixedPort'] : [])] : []
   function register(name, permission, title, description, inputSchema, outputSchema, handler, readOnly = true) {
     actions.register(name, { exposeToAi: agentReadable.has(name), permission, title, description, inputSchema, outputSchema, readOnly }, handler)
@@ -499,6 +498,30 @@ function registerActions(ctx, { services, refreshSeconds, fetcher, owned, agentS
     signal.throwIfAborted()
     lifetime.signal.throwIfAborted()
   }
+  function requireSessionManager(call) {
+    if (call.principal?.kind !== 'user' || call.principal.credential?.kind !== 'session' ||
+        !permissionsOf(call.principal).has('plugins:develop')) fail('forbidden', 403)
+  }
+  const agentSelectionSchema = object({ enabled: boolean, persistent: boolean })
+  register('agent-selection', 'plugins:develop', 'Read agent proxy selection access',
+    'Read whether authorized agents may select a proxy node.', object({}), agentSelectionSchema, async call => {
+      requireSessionManager(call)
+      await authorizeRequest(call)
+      return { enabled: agentSelectionEnabled(), persistent: Boolean(ctx.pluginState) }
+    })
+  register('agent-selection-set', 'plugins:develop', 'Set agent proxy selection access',
+    'Allow or prevent authorized agents from selecting a proxy node.',
+    object({ enabled: boolean, expected: boolean }), agentSelectionSchema, async call => {
+      requireSessionManager(call)
+      if (!ctx.pluginState) fail('unavailable', 503)
+      await authorizeRequest(call)
+      const enabled = ctx.pluginState.update(root => {
+        if ((root.agentProxySelection === true) !== call.input.expected) fail('engine_conflict', 409)
+        root.agentProxySelection = call.input.enabled
+        return root.agentProxySelection
+      })
+      return { enabled, persistent: true }
+    }, false)
   function query(name, title, description, outputSchema, read) {
     register(name, 'device:read', title, description, serviceInput, outputSchema, async call => {
       const service = find(call.principal, call.input.service)
@@ -638,6 +661,7 @@ function registerActions(ctx, { services, refreshSeconds, fetcher, owned, agentS
       if (!group || group.type !== 'Selector' || !group.members.includes(input.node)) fail('invalid_input', 400)
       if (group.current !== input.expectedCurrent) fail('engine_conflict', 409)
       await authorizeRequest(call)
+      if (!canManage(call.principal, service)) fail('forbidden', 403)
       const path = 'proxies/' + encodeURIComponent(group.name)
       if (group.current !== input.node) {
         await verifiedMutation(
@@ -908,11 +932,10 @@ export function createProxyServicesPlugin({
         vendor: 'cordiss',
         validate(config = {}) {
           try {
-            if (!isRecord(config) || Object.keys(config).some(key => !['services', 'refreshSeconds', 'localEnabled', 'localPort', 'agentSelectEnabled'].includes(key))) throw new Error()
-            const { refreshSeconds = 20, localEnabled = false, localPort = 9090, agentSelectEnabled = false } = config
+            if (!isRecord(config) || Object.keys(config).some(key => !['services', 'refreshSeconds', 'localEnabled', 'localPort'].includes(key))) throw new Error()
+            const { refreshSeconds = 20, localEnabled = false, localPort = 9090 } = config
             if (!Number.isSafeInteger(refreshSeconds) || refreshSeconds < 10 || refreshSeconds > 120 ||
-                typeof localEnabled !== 'boolean' || typeof agentSelectEnabled !== 'boolean' ||
-                !Number.isSafeInteger(localPort) || localPort < 1 || localPort > 65535) throw new Error()
+                typeof localEnabled !== 'boolean' || !Number.isSafeInteger(localPort) || localPort < 1 || localPort > 65535) throw new Error()
             const configured = normalizeProxyServices(config.services ?? services)
             if (localEnabled) {
               if (configured.some(service => service.id === localServiceId)) throw new Error()
@@ -921,7 +944,7 @@ export function createProxyServicesPlugin({
                 secretEnv: localSecretEnv, local: true, managed: false,
               })
             }
-            return { value: { services: configured, refreshSeconds, agentSelectEnabled } }
+            return { value: { services: configured, refreshSeconds } }
           } catch {
             return { issues: [{ message: 'Invalid proxy service settings' }] }
           }
@@ -971,9 +994,16 @@ export function createProxyServicesPlugin({
         }
       }
       const managed = owned?.service ?? unavailable
-      const services = (managed ? [managed, ...configured] : configured)
-        .map(service => ({ ...service, agentSelectEnabled: config.agentSelectEnabled }))
-      registerActions(ctx, { ...config, services, fetcher, probeUrl, owned })
+      // Keep this optional setting in namespaced plugin state, not in the
+      // installed manifest settings: previous releases can then still load
+      // their unchanged configuration when a rollback is necessary.
+      const agentSelectionEnabled = () => {
+        try { return ctx.pluginState?.read().agentProxySelection === true } catch { return false }
+      }
+      const services = (managed ? [managed, ...configured] : configured).map(service => ({
+        ...service, get agentSelectEnabled() { return agentSelectionEnabled() },
+      }))
+      registerActions(ctx, { ...config, services, fetcher, probeUrl, owned, agentSelectionEnabled })
     },
   })
 }
