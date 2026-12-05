@@ -29,6 +29,7 @@ const p1Browser = new Set([
   'scripts/verify-media-pages-browser.mjs',
   'scripts/verify-overview-browser.mjs',
   'scripts/verify-passkey-browser.mjs',
+  'scripts/verify-proxy-agent-settings.mjs',
   'scripts/verify-proxy-navigation.mjs',
   'scripts/verify-remote-workspace-browser.mjs',
   'scripts/verify-vault-secure-context.mjs',

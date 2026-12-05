@@ -44,6 +44,9 @@ test('local settings opt into a read-only loopback slot without replacing a conf
   })
   const validate = plugin.Config['~standard'].validate
   assert.deepEqual(validate().value.services, [])
+  assert.equal(validate().value.agentSelectEnabled, false)
+  assert.equal(validate({ agentSelectEnabled: true }).value.agentSelectEnabled, true)
+  assert.ok(validate({ agentSelectEnabled: 'true' }).issues)
   assert.deepEqual(validate({ localPort: 9091 }).value.services, [])
   for (const config of [{ localPort: 65536 }, { localPort: 0 }, { localEnabled: 'true' }]) assert(validate(config).issues)
   const named = { id: 'local-mihomo', label: 'Configured', url: 'https://home.invalid/' }
@@ -160,8 +163,11 @@ test('standalone plugin projects real controller state and authorizes selector c
     ctx.provide('platformAuthenticate', ({ request, credential }) => {
       if (credential === 'api-key') {
         const id = request.headers.authorization === 'Bearer fixture-key' ? 'owner'
-          : request.headers.authorization === 'Bearer fixture-other-key' ? 'other' : null
-        return id ? { id, kind: 'user', permissions: rights, credential: { kind: 'api-key' } } : null
+          : request.headers.authorization === 'Bearer fixture-other-key' ? 'other'
+            : request.headers.authorization === 'Bearer fixture-view-key' ? 'reader' : null
+        return id ? { id, kind: 'user',
+          permissions: id === 'reader' ? ['device:read', 'actions:discover'] : rights,
+          credential: { kind: 'api-key' } } : null
       }
       const account = request.headers.cookie
       if (!['owner', 'reader', 'other'].includes(account)) return null
@@ -243,4 +249,34 @@ test('standalone plugin projects real controller state and authorizes selector c
   revokeDuringStatus = false
   await drop()
   assert.equal((await action('services', {})).status, 404)
+
+  const dropAgentControl = await mountServerPlugin(host, manifest, backend, {
+    grants: manifest.permissions,
+    config: { services: [
+      { id: 'home', label: 'Home controller', url: 'http://127.0.0.1:' + controller.address().port + '/control',
+        managed: true, secretEnv, subjects: ['owner', 'reader'] },
+    ], refreshSeconds: 30, agentSelectEnabled: true },
+  })
+  const enabledServices = await action('services', {}, 'owner', { Authorization: 'Bearer fixture-key' })
+  assert.equal(enabledServices.body.result.services[0].manageable, true)
+  assert.equal(enabledServices.body.result.canConfigure, false)
+  const enabledCatalog = await (await fetch(origin + '/v1/actions', { headers: { Authorization: 'Bearer fixture-key' } })).json()
+  assert.ok(enabledCatalog.actions.some(entry => entry.id === 'proxy-services.select'))
+  assert.equal((await action('select', { ...selection, expectedCurrent: nextNode, node: initial },
+    'reader', { Authorization: 'Bearer fixture-view-key' })).status, 403)
+  assert.equal((await action('select', { ...selection, expectedCurrent: initial, node: initial },
+    'owner', { Authorization: 'Bearer fixture-key' })).status, 409)
+  revokeOnPreflight = true
+  assert.equal((await action('select', { ...selection, expectedCurrent: nextNode, node: initial },
+    'owner', { Authorization: 'Bearer fixture-key' })).status, 403)
+  assert.equal(changed, 1)
+  revokeOnPreflight = false
+  allowOperator = true
+  assert.deepEqual(await action('select', { ...selection, expectedCurrent: nextNode, node: initial },
+    'owner', { Authorization: 'Bearer fixture-key' }), {
+    status: 200, body: { result: { group: groupName, current: initial } },
+  })
+  assert.equal(changed, 2)
+  assert.equal((await action('runtime-setting', {}, 'owner', { Authorization: 'Bearer fixture-key' })).status, 404)
+  await dropAgentControl()
 })

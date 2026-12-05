@@ -138,7 +138,9 @@ function canSee(principal, service) {
 }
 
 function canManage(principal, service) {
-  return principal?.credential?.kind === 'session' && service.managed && permissionsOf(principal).has('plugins:develop')
+  return (principal?.credential?.kind === 'session' ||
+    principal?.credential?.kind === 'api-key' && service.agentSelectEnabled === true) &&
+    service.managed && permissionsOf(principal).has('plugins:develop')
 }
 
 async function readBody(response) {
@@ -475,16 +477,17 @@ const connectionSchema = object({
 const ruleSchema = object({ index: counter, type: text(80), payload: nullable(text()), proxy: nullable(text()), disabled: boolean })
 const logSchema = object({ level: { enum: logLevels }, kind: { enum: logKinds }, time: text(40), message: nullable(text(1024)) })
 
-function registerActions(ctx, { services, refreshSeconds, fetcher, owned, probeUrl = latencyUrl }) {
+function registerActions(ctx, { services, refreshSeconds, fetcher, owned, agentSelectEnabled = false, probeUrl = latencyUrl }) {
   const lifetime = new AbortController()
   ctx.effect(() => () => lifetime.abort())
   const mutating = new Set()
   const readLogs = logWatchers(fetcher, lifetime.signal, refreshSeconds)
   const actions = ctx.platformActions
   const agentReadable = new Set(['services', 'status', 'nodes', 'runtime', 'node-view'])
+  if (agentSelectEnabled) agentReadable.add('select')
   const lockedSettings = owned ? ['tun', ...(owned.fixedMixedPort ? ['mixedPort'] : [])] : []
   function register(name, permission, title, description, inputSchema, outputSchema, handler, readOnly = true) {
-    actions.register(name, { exposeToAi: readOnly && agentReadable.has(name), permission, title, description, inputSchema, outputSchema, readOnly }, handler)
+    actions.register(name, { exposeToAi: agentReadable.has(name), permission, title, description, inputSchema, outputSchema, readOnly }, handler)
   }
   function find(principal, id) {
     const service = services.find(item => item.id === id)
@@ -905,10 +908,11 @@ export function createProxyServicesPlugin({
         vendor: 'cordiss',
         validate(config = {}) {
           try {
-            if (!isRecord(config) || Object.keys(config).some(key => !['services', 'refreshSeconds', 'localEnabled', 'localPort'].includes(key))) throw new Error()
-            const { refreshSeconds = 20, localEnabled = false, localPort = 9090 } = config
+            if (!isRecord(config) || Object.keys(config).some(key => !['services', 'refreshSeconds', 'localEnabled', 'localPort', 'agentSelectEnabled'].includes(key))) throw new Error()
+            const { refreshSeconds = 20, localEnabled = false, localPort = 9090, agentSelectEnabled = false } = config
             if (!Number.isSafeInteger(refreshSeconds) || refreshSeconds < 10 || refreshSeconds > 120 ||
-                typeof localEnabled !== 'boolean' || !Number.isSafeInteger(localPort) || localPort < 1 || localPort > 65535) throw new Error()
+                typeof localEnabled !== 'boolean' || typeof agentSelectEnabled !== 'boolean' ||
+                !Number.isSafeInteger(localPort) || localPort < 1 || localPort > 65535) throw new Error()
             const configured = normalizeProxyServices(config.services ?? services)
             if (localEnabled) {
               if (configured.some(service => service.id === localServiceId)) throw new Error()
@@ -917,7 +921,7 @@ export function createProxyServicesPlugin({
                 secretEnv: localSecretEnv, local: true, managed: false,
               })
             }
-            return { value: { services: configured, refreshSeconds } }
+            return { value: { services: configured, refreshSeconds, agentSelectEnabled } }
           } catch {
             return { issues: [{ message: 'Invalid proxy service settings' }] }
           }
@@ -967,7 +971,9 @@ export function createProxyServicesPlugin({
         }
       }
       const managed = owned?.service ?? unavailable
-      registerActions(ctx, { ...config, services: managed ? [managed, ...configured] : configured, fetcher, probeUrl, owned })
+      const services = (managed ? [managed, ...configured] : configured)
+        .map(service => ({ ...service, agentSelectEnabled: config.agentSelectEnabled }))
+      registerActions(ctx, { ...config, services, fetcher, probeUrl, owned })
     },
   })
 }

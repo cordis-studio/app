@@ -14,6 +14,7 @@ const tests = [
   'test/proxy-services.test.js',
   'test/proxy-egress-integration.test.js',
   'test/cloud-preview.test.js',
+  'scripts/verify-proxy-agent-settings.mjs',
   'scripts/verify-proxy-navigation.mjs',
   'scripts/verify-proxy-preview.mjs',
   'scripts/verify-cloud-preview-browser.mjs',
@@ -78,7 +79,7 @@ test('a changed P2 test runs directly and documentation changes do not select a 
 
 test('browser checks are selected by module and can be skipped for non-UI changes', () => {
   const ui = selectTests({ tests, kinds, changed: ['plugins/proxy-services/browser.jsx'], kind: 'browser', ifUiChanged: true })
-  assert.deepEqual(ui.tests, ['scripts/verify-proxy-navigation.mjs'])
+  assert.deepEqual(ui.tests, ['scripts/verify-proxy-agent-settings.mjs', 'scripts/verify-proxy-navigation.mjs'])
   const backend = selectTests({ tests, kinds, changed: ['plugins/proxy-services/server.js'], kind: 'browser', ifUiChanged: true })
   assert.deepEqual(backend.tests, [])
   assert.equal(isUiChange('web/src/App.jsx'), true)
@@ -89,6 +90,7 @@ test('classification uses actual browser dependencies and maps changed paths to 
   assert.equal(kindFor('packages/plugin-sdk/test/browser.test.mjs', 'import assert from "node:assert"'), 'unit')
   assert.equal(kindFor('test/model-group-ui.test.mjs', 'import { chromium } from "playwright-core"'), 'browser')
   assert.equal(priorityFor('scripts/verify-proxy-navigation.mjs', 'browser'), 'p1')
+  assert.equal(priorityFor('scripts/verify-proxy-agent-settings.mjs', 'browser'), 'p1')
   assert.equal(priorityFor('scripts/verify-proxy-preview.mjs', 'browser'), 'p2')
   assert.equal(priorityFor('scripts/verify-browser.mjs', 'browser'), 'p2')
   assert.equal(moduleFor('packages/storage/index.js'), 'storage')

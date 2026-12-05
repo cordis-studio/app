@@ -17,7 +17,7 @@
       },
       {
         "path": "status-api.md",
-        "title": "Agent 代理状态接口",
+        "title": "Agent 代理接口",
         "audience": "agent"
       },
       {
@@ -34,7 +34,8 @@
     "properties": {
       "refreshSeconds": { "title": "状态刷新间隔（秒）", "type": "integer", "minimum": 10, "maximum": 120, "default": 20 },
       "localEnabled": { "title": "启用本机控制器", "description": "按需连接 CordisS 宿主的 127.0.0.1，仅查看状态。", "type": "boolean", "default": false },
-      "localPort": { "title": "本机控制器端口", "type": "integer", "minimum": 1, "maximum": 65535, "default": 9090 }
+      "localPort": { "title": "本机控制器端口", "type": "integer", "minimum": 1, "maximum": 65535, "default": 9090 },
+      "agentSelectEnabled": { "title": "允许授权 Agent 切换节点", "description": "开启后，具备代理管理权限的平台 API Key 可切换已管理服务的选择器。", "type": "boolean", "default": false }
     },
     "required": ["refreshSeconds"],
     "additionalProperties": false
