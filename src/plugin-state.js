@@ -85,7 +85,13 @@ async function preflightStateKey(databasePath, key) {
   const staging = await mkdtemp(join(tempRoot, 'cordiss-plugin-state-check-'))
   try {
     const sources = [databasePath, databasePath + '-wal', databasePath + '-journal']
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const deadline = performance.now() + 5000
+    for (let attempt = 0; ; attempt++) {
+      if (attempt) {
+        const remaining = deadline - performance.now()
+        if (remaining <= 0) throw new Error('Plugin state changed during read-only preflight')
+        await new Promise(resolve => setTimeout(resolve, Math.min(25, remaining)))
+      }
       const before = await Promise.all(sources.map(sourceSignature))
       if (before[0] === null) throw new Error('Plugin state database is missing')
       try {
@@ -109,7 +115,6 @@ async function preflightStateKey(databasePath, key) {
       try { validateStateKey(probe, key) } finally { probe.close() }
       return
     }
-    throw new Error('Plugin state changed during read-only preflight')
   } finally {
     await rm(staging, { recursive: true, force: true })
   }

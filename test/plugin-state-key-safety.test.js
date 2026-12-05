@@ -218,20 +218,22 @@ test('hot rollback journal is recovered only in the private preflight; wrong key
   try { assert.deepEqual(restored.forPlugin('first').read(), { answer: 42 }) } finally { restored.close() }
 })
 
-test('simultaneous first starts across processes share one initialized pair', async t => {
-  const f = await fixture(t)
-  await Promise.all(Array.from({ length: 8 }, (_, index) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', worker, f.directory, `fixture-${index}`])
-    let error = ''
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', part => { error += part })
-    child.on('error', reject)
-    child.on('exit', code => code === 0 ? resolve() : reject(new Error(`worker ${index} failed: ${error}`)))
-  })))
-  const store = await openPluginState(f.directory)
-  try {
-    for (let index = 0; index < 8; index++) assert.deepEqual(store.forPlugin(`fixture-${index}`).read(), { ready: true })
-  } finally { store.close() }
+test('simultaneous first starts across processes share one initialized pair', { timeout: 30000 }, async t => {
+  for (let round = 0; round < 3; round++) {
+    const f = await fixture(t)
+    await Promise.all(Array.from({ length: 8 }, (_, index) => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', worker, f.directory, `fixture-${index}`])
+      let error = ''
+      child.stderr.setEncoding('utf8')
+      child.stderr.on('data', part => { error += part })
+      child.on('error', reject)
+      child.on('exit', code => code === 0 ? resolve() : reject(new Error(`round ${round}, worker ${index} failed: ${error}`)))
+    })))
+    const store = await openPluginState(f.directory)
+    try {
+      for (let index = 0; index < 8; index++) assert.deepEqual(store.forPlugin(`fixture-${index}`).read(), { ready: true })
+    } finally { store.close() }
+  }
 })
 
 test('orphan key and surviving SQLite sidecar fail closed until matching files are restored', async t => {
