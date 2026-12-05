@@ -8,7 +8,7 @@
     },
     {
       "path": "api.md",
-      "title": "个人文件读取接口",
+      "title": "个人文件接口",
       "audience": "agent"
     }
   ]

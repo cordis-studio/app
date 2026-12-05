@@ -26,12 +26,14 @@ test('an agent moves an approved folder through the real authorization page', { 
     await rm(directory, { recursive: true, force: true })
   })
   const identity = openIdentityStore({ databasePath: join(directory, 'identity/identity.sqlite') })
-  let apiKey
+  let apiKey, writeKey
   try {
     await identity.bootstrapAdministrator({ username, password, permissions: administratorPermissions })
     const session = await identity.login({ username, password })
     apiKey = identity.createKey(session.principal,
       { name: 'fixture-agent', permissions: ['storage:access', 'storage:read'] }).token
+    writeKey = identity.createKey(session.principal,
+      { name: 'fixture-writer', permissions: ['storage:access', 'storage:read', 'storage:write'] }).token
   }
   finally { identity.close() }
   app = await startApplication({ port: 0, bindHost: '127.0.0.1', dataDirectory: directory,
@@ -70,6 +72,20 @@ test('an agent moves an approved folder through the real authorization page', { 
   const agentListing = await fetch(origin + storage + '/entries', { headers: bearer(apiKey) })
   assert.equal(agentListing.status, 200)
   assert.ok((await agentListing.json()).some(entry => entry.id === folder.id))
+  const agentFolderResponse = await fetch(origin + storage + '/entries', { method: 'POST',
+    headers: { ...bearer(writeKey), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'agent-created', parentId: null }) })
+  assert.equal(agentFolderResponse.status, 201)
+  const agentFolder = await agentFolderResponse.json()
+  const agentUpload = await fetch(origin + storage + '/files?' + new URLSearchParams({ name: 'agent.txt', parentId: agentFolder.id }),
+    { method: 'POST', headers: { ...bearer(writeKey), 'Content-Type': 'application/octet-stream' }, body: 'agent-file' })
+  assert.equal(agentUpload.status, 201)
+  const agentFile = await agentUpload.json()
+  const agentRename = await fetch(origin + storage + '/entries/' + agentFile.id, { method: 'PATCH',
+    headers: { ...bearer(writeKey), 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'renamed.txt' }) })
+  assert.equal(agentRename.status, 200)
+  const agentRead = await fetch(origin + storage + '/entries/' + agentFile.id + '/content', { headers: bearer(apiKey) })
+  assert.equal(await agentRead.text(), 'agent-file')
 
   const base = origin + '/v1/plugins/private-vault/agent'
   async function challenge(source, ttl) {
