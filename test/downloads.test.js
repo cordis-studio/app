@@ -138,24 +138,40 @@ test('queues an authenticated download, commits only complete data, supports can
   const permissions = ['storage:access', 'storage:read', 'storage:write', 'tasks:access', 'tasks:start', 'tasks:read', 'tasks:cancel']
   const user = { id: 'fixture-a', kind: 'user', credential: { kind: 'session' }, permissions }
   const other = { ...user, id: 'fixture-b' }
-  let sessionActive = true
+  const agent = { ...user, credential: { kind: 'api-key' }, permissions: [...permissions, 'actions:discover'] }
+  const limited = { ...agent, permissions: agent.permissions.filter(permission => permission !== 'storage:write') }
+  let sessionActive = true, agentActive = true
   await host.context.use(ctx => {
-    ctx.provide('platformAuthenticate', ({ request }) => request.headers['x-fixture-subject'] === other.id ? other
+    ctx.provide('platformAuthenticate', ({ request }) => request.headers.authorization === 'Bearer fixture-agent'
+      ? (agentActive ? agent : null) : request.headers.authorization === 'Bearer fixture-limited' ? limited
+      : request.headers['x-fixture-subject'] === other.id ? other
       : request.headers['x-fixture-subject'] === user.id && sessionActive ? user : null)
     ctx.provide('platformAuthorize', ({ principal, permission }) => principal.permissions.includes(permission))
   })
   await host.context.use(storagePlugin, {
     runtime,
-    verifyPrincipal: principal => principal.id !== user.id || sessionActive ? principal : null,
+    verifyPrincipal: principal => principal.credential?.kind === 'api-key'
+      ? (principal === limited || agentActive ? principal : null)
+      : principal.id !== user.id || sessionActive ? principal : null,
     getPluginScope: (_ctx, principal) => ({ id: 'downloads', permissions: [
       `storage:write:user:${principal.id}`, `tasks:start:user:${principal.id}`,
     ] }),
   })
   await host.mountPlugin('tasks', createTaskRoutesPlugin({ tasks: runtime.tasks, respond: httpResponse }))
   const began = Promise.withResolvers()
+  const agentBegan = Promise.withResolvers(), agentRelease = Promise.withResolvers()
+  t.after(() => agentRelease.resolve())
   const plugin = createDownloadsPlugin({
     allowedOrigins: [source],
     async transport(url, signal) {
+      if (url.pathname === '/agent-long') {
+        return { size: 6, stream: Readable.from((async function* () {
+          yield Buffer.from('one')
+          agentBegan.resolve()
+          await agentRelease.promise
+          yield Buffer.from('two')
+        })()) }
+      }
       if (url.pathname === '/long') {
         return { size: 6, stream: Readable.from((async function* () {
           began.resolve()
@@ -213,6 +229,28 @@ test('queues an authenticated download, commits only complete data, supports can
   assert.deepEqual(await runtime.storage.list(other, `user:${other.id}`), [])
   await finish(await queue('/truncated', 'partial.txt'), 'failed')
 
+  const agentPost = (input, key = 'fixture-agent') => fetch(origin + '/v1/actions/downloads.start', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ input }), signal: AbortSignal.timeout(5000),
+  })
+  const catalog = await (await fetch(origin + '/v1/actions', { headers: { Authorization: 'Bearer fixture-agent' } })).json()
+  assert.ok(catalog.actions.some(action => action.id === 'downloads.start'))
+  assert.equal((await agentPost({ url: source + '/file', name: 'no-write.txt' }, 'fixture-limited')).status, 403)
+  const agentStart = await agentPost({ url: source + '/file', name: 'agent.txt' })
+  assert.equal(agentStart.status, 200)
+  const agentComplete = await finish((await agentStart.json()).result.taskId, 'succeeded')
+  assert.equal(await (await runtime.storage.read(user, `user:${user.id}`, agentComplete.result.fileId)).stream.toArray().then(chunks => Buffer.concat(chunks).toString()), 'sample')
+  const pendingAgent = await agentPost({ url: source + '/agent-long', name: 'revoked-agent.txt' })
+  assert.equal(pendingAgent.status, 200)
+  const agentTask = (await pendingAgent.json()).result.taskId
+  await agentBegan.promise
+  agentActive = false
+  agentRelease.resolve()
+  await finish(agentTask, 'failed')
+  assert.equal((await runtime.storage.list(user, `user:${user.id}`)).some(entry => entry.name === 'revoked-agent.txt'), false)
+  assert.equal((await agentPost({ url: source + '/file', name: 'denied.txt' })).status, 401)
+  agentActive = true
+
   const pending = await queue('/long', 'unfinished.txt')
   await began.promise
   const unauthorized = await post(`/v1/plugins/tasks/user/${user.id}/items/${pending}/cancel`, {}, other.id)
@@ -220,7 +258,7 @@ test('queues an authenticated download, commits only complete data, supports can
   const cancel = await post(`/v1/plugins/tasks/user/${user.id}/items/${pending}/cancel`, {})
   assert.equal(cancel.status, 200)
   await finish(pending, 'cancelled')
-  assert.deepEqual((await runtime.storage.list(user, `user:${user.id}`)).map(entry => entry.name), ['report.txt', 'verified.txt'])
+  assert.deepEqual((await runtime.storage.list(user, `user:${user.id}`)).map(entry => entry.name), ['agent.txt', 'report.txt', 'verified.txt'])
   sessionActive = false
   assert.equal((await invoke('settings')).status, 401)
   await dispose()

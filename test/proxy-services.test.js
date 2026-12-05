@@ -56,7 +56,7 @@ test('local settings opt into a read-only loopback slot without replacing a conf
     platformActions: { register(name, _metadata, handler) { actions.set(name, handler) } },
   }, config)
   const principal = { id: 'owner', kind: 'user', credential: { kind: 'session' }, permissions: ['device:read', 'plugins:develop'] }
-  const user = { principal, signal: new AbortController().signal }
+  const user = { principal, signal: new AbortController().signal, reauthorize: async () => true }
   const list = actions.get('services')(user)
   assert.equal(list.canConfigure, true)
   assert.deepEqual(list.services, [{ id: 'local-mihomo', label: 'Mihomo · 127.0.0.1', manageable: false }])
@@ -90,7 +90,7 @@ test('an unavailable owned engine leaves existing controllers and subscription a
       platformActions: { register(name, _metadata, handler) { actions.set(name, handler) } },
     }, plugin.Config['~standard'].validate().value)
     const principal = { id: 'owner', kind: 'user', credential: { kind: 'session' }, permissions: ['device:read', 'plugins:develop'] }
-    const user = { principal, signal: new AbortController().signal }
+    const user = { principal, signal: new AbortController().signal, reauthorize: async () => true }
     assert.deepEqual(actions.get('services')(user).services.map(service => service.id), ['cordiss-mihomo', 'home'])
     assert.equal((await actions.get('status')({ ...user, input: { service: 'home' } })).state, 'ready')
     const unavailable = await actions.get('status')({ ...user, input: { service: 'cordiss-mihomo' } })
@@ -109,6 +109,7 @@ test('standalone plugin projects real controller state and authorizes selector c
   let current = initial
   let revokeOnPreflight = false
   let allowOperator = true
+  let allowReader = true, revokeDuringStatus = false
   let changed = 0
   let calls = 0
   const details = () => ({
@@ -120,7 +121,10 @@ test('standalone plugin projects real controller state and authorizes selector c
     if (request.headers.authorization !== 'Bearer ' + controllerSecret) return response.writeHead(401).end()
     const path = new URL(request.url, 'http://localhost').pathname
     function json(value) { return response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value)) }
-    if (path === '/control/version' && request.method === 'GET') return json({ version: 'v1.19-fixture', meta: true })
+    if (path === '/control/version' && request.method === 'GET') {
+      if (revokeDuringStatus) allowReader = false
+      return json({ version: 'v1.19-fixture', meta: true })
+    }
     if (path === '/control/proxies' && request.method === 'GET') {
       if (revokeOnPreflight) allowOperator = false
       return json({ proxies: {
@@ -154,14 +158,18 @@ test('standalone plugin projects real controller state and authorizes selector c
   const rights = ['device:read', 'plugins:develop', 'actions:discover']
   await host.context.use(ctx => {
     ctx.provide('platformAuthenticate', ({ request, credential }) => {
-      if (credential === 'api-key') return request.headers.authorization === 'Bearer fixture-key' ?
-        { id: 'owner', kind: 'user', permissions: rights, credential: { kind: 'api-key' } } : null
+      if (credential === 'api-key') {
+        const id = request.headers.authorization === 'Bearer fixture-key' ? 'owner'
+          : request.headers.authorization === 'Bearer fixture-other-key' ? 'other' : null
+        return id ? { id, kind: 'user', permissions: rights, credential: { kind: 'api-key' } } : null
+      }
       const account = request.headers.cookie
       if (!['owner', 'reader', 'other'].includes(account)) return null
       return { id: account, kind: 'user', permissions: account === 'reader' ? ['device:read'] : rights, credential: { kind: 'session' } }
     })
     ctx.provide('platformAuthorize', ({ principal, permission }) =>
-      principal.permissions.includes(permission) && (permission !== 'plugins:develop' || allowOperator))
+      principal.permissions.includes(permission) && (permission !== 'plugins:develop' || allowOperator) &&
+      (permission !== 'device:read' || allowReader))
   })
   const drop = await mountServerPlugin(host, manifest, backend, {
     grants: manifest.permissions,
@@ -213,7 +221,26 @@ test('standalone plugin projects real controller state and authorizes selector c
   })
   assert.equal(changed, 1)
   assert.equal((await action('status', { service: 'home' })).body.result.groups.find(group => group.name === groupName).current, nextNode)
-  assert.equal((await action('status', { service: 'home' }, 'owner', { Authorization: 'Bearer fixture-key' })).status, 404)
+  const agent = await action('status', { service: 'home' }, 'owner', { Authorization: 'Bearer fixture-key' })
+  assert.equal(agent.status, 200)
+  assert.ok(agent.body.result.groups.every(group => group.switchable === false))
+  assert.doesNotMatch(JSON.stringify(agent.body), /controller-token|internal-value|private-provider-information|ignore\.invalid/)
+  const agentServices = await action('services', {}, 'owner', { Authorization: 'Bearer fixture-key' })
+  assert.equal(agentServices.body.result.canConfigure, false)
+  assert.equal(agentServices.body.result.services[0].manageable, false)
+  assert.equal((await action('status', { service: 'home' }, 'other', { Authorization: 'Bearer fixture-other-key' })).status, 403)
+  assert.equal((await action('select', selection, 'owner', { Authorization: 'Bearer fixture-key' })).status, 404)
+  const catalog = await (await fetch(origin + '/v1/actions', { headers: { Authorization: 'Bearer fixture-key' } })).json()
+  for (const name of ['services', 'status', 'nodes', 'runtime', 'node-view']) {
+    assert.ok(catalog.actions.some(entry => entry.id === 'proxy-services.' + name))
+  }
+  for (const name of ['select', 'logs', 'connections', 'rules']) {
+    assert.equal(catalog.actions.some(entry => entry.id === 'proxy-services.' + name), false)
+  }
+  revokeDuringStatus = true
+  assert.equal((await action('status', { service: 'home' }, 'owner', { Authorization: 'Bearer fixture-key' })).status, 403)
+  allowReader = true
+  revokeDuringStatus = false
   await drop()
   assert.equal((await action('services', {})).status, 404)
 })

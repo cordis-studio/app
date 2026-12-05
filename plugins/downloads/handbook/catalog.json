@@ -5,6 +5,11 @@
       "path": "guide.md",
       "title": "将链接下载到个人文件",
       "audience": "human"
+    },
+    {
+      "path": "api.md",
+      "title": "Agent 下载接口",
+      "audience": "agent"
     }
   ]
 }

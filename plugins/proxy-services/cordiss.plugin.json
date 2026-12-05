@@ -16,6 +16,11 @@
         "audience": "agent"
       },
       {
+        "path": "status-api.md",
+        "title": "Agent 代理状态接口",
+        "audience": "agent"
+      },
+      {
         "path": "SKILL.md",
         "title": "在客户端接入个人代理",
         "audience": "agent"

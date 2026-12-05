@@ -132,13 +132,13 @@ function permissionsOf(principal) {
 
 function canSee(principal, service) {
   const permissions = permissionsOf(principal)
-  return principal?.kind === 'user' && principal.credential?.kind === 'session' &&
+  return principal?.kind === 'user' && ['session', 'api-key'].includes(principal.credential?.kind) &&
     permissions.has('device:read') && (!service.owned || permissions.has('plugins:develop')) &&
     (!service.subjects || service.subjects.includes(principal.id))
 }
 
 function canManage(principal, service) {
-  return service.managed && permissionsOf(principal).has('plugins:develop')
+  return principal?.credential?.kind === 'session' && service.managed && permissionsOf(principal).has('plugins:develop')
 }
 
 async function readBody(response) {
@@ -481,9 +481,10 @@ function registerActions(ctx, { services, refreshSeconds, fetcher, owned, probeU
   const mutating = new Set()
   const readLogs = logWatchers(fetcher, lifetime.signal, refreshSeconds)
   const actions = ctx.platformActions
+  const agentReadable = new Set(['services', 'status', 'nodes', 'runtime', 'node-view'])
   const lockedSettings = owned ? ['tun', ...(owned.fixedMixedPort ? ['mixedPort'] : [])] : []
   function register(name, permission, title, description, inputSchema, outputSchema, handler, readOnly = true) {
-    actions.register(name, { exposeToAi: false, permission, title, description, inputSchema, outputSchema, readOnly }, handler)
+    actions.register(name, { exposeToAi: readOnly && agentReadable.has(name), permission, title, description, inputSchema, outputSchema, readOnly }, handler)
   }
   function find(principal, id) {
     const service = services.find(item => item.id === id)
@@ -547,7 +548,7 @@ function registerActions(ctx, { services, refreshSeconds, fetcher, owned, probeU
         id: service.id, label: service.label, manageable: canManage(principal, service),
         ...(service.owned && canManage(principal, service) && { owned: true, localPlatform: owned.hasLocalPlatform, lockedSettings }),
       })),
-      canConfigure: permissionsOf(principal).has('plugins:develop'),
+      canConfigure: principal.credential?.kind === 'session' && permissionsOf(principal).has('plugins:develop'),
       refreshSeconds,
     }))
   function storedNodeView(root, subject, service) {
@@ -600,24 +601,28 @@ function registerActions(ctx, { services, refreshSeconds, fetcher, owned, probeU
       version: nullable(text(100)), implementation: nullable({ enum: ['mihomo', 'clash'] }),
       groups: array(groupSchema, maxGroups), truncated: boolean,
     }),
-    async ({ input, principal, signal }) => {
+    async call => {
+      const { input, principal, signal } = call
       const service = find(principal, input.service)
       const options = requestOptions(fetcher, lifetime.signal, signal)
+      let result
       try {
         const [version, proxies] = await Promise.all([
           controllerRequest(service, 'version', options), controllerRequest(service, 'proxies', options),
         ])
         if (!displayText(version?.version, 100)) throw new ControllerError('invalid_response')
-        return {
+        result = {
           state: 'ready', version: version.version, implementation: version.meta === true ? 'mihomo' : 'clash',
           ...projectGroups(groupData(proxies), canManage(principal, service)),
         }
       } catch (error) {
-        return {
+        result = {
           state: error instanceof ControllerError ? error.code : 'unreachable',
           version: null, implementation: null, groups: [], truncated: false,
         }
       }
+      await authorizeRequest(call)
+      return result
     })
   mutate('select', 'Switch a selector group', 'Change an explicitly managed selector group to one of its existing members.',
     object({ service: serviceId, group: text(), node: text(), expectedCurrent: nullable(text()) }),

@@ -79,14 +79,14 @@ export function createDownloadsPlugin({ allowedOrigins, transport = createDownlo
 
       ctx.platformActions.register('settings', {
         title: '下载设置', description: '查看下载来源配置。',
-        permission: 'storage:access', readOnly: true, exposeToAi: false,
+        permission: 'storage:access', readOnly: true, exposeToAi: true,
         inputSchema: object({}),
         outputSchema: object({ allowedOrigins: { type: 'array', items: { type: 'string' } } }),
       }, () => ({ allowedOrigins: sources }))
 
       ctx.platformActions.register('start', {
         title: '下载到文件', description: '从公网 HTTP 或 HTTPS 来源下载文件并保存到调用者的普通文件空间。',
-        permission: 'tasks:start', readOnly: false, exposeToAi: false,
+        permission: 'tasks:start', readOnly: false, exposeToAi: true,
         inputSchema: object({
           url: { type: 'string', minLength: 1, maxLength: 4096 }, name: { type: 'string', minLength: 1, maxLength: 255 },
           parentId: { type: 'string', pattern: entryId.source },
@@ -94,7 +94,7 @@ export function createDownloadsPlugin({ allowedOrigins, transport = createDownlo
         }, ['url', 'name']),
         outputSchema: object({ taskId: { type: 'string', minLength: 1 } }),
       }, async ({ input, principal, reauthorize }) => {
-        if (principal?.kind !== 'user' || principal.credential?.kind !== 'session' || !scopeId.test(principal.id) ||
+        if (principal?.kind !== 'user' || !['session', 'api-key'].includes(principal.credential?.kind) || !scopeId.test(principal.id) ||
             !ownsPermission(principal, 'storage:access') || !ownsPermission(principal, 'storage:write')) throw failure('forbidden', 403)
         const owner = principal.id
         const namespace = `user:${owner}`
