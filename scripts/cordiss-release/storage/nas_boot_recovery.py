@@ -12,13 +12,24 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+from nas_recovery_config import load_config
 
-VOLUME_ID = "00000000000000000000000000000000"
-VOLUME = "/run/cordiss-volume-" + VOLUME_ID
-DATA_ROOT = "/data/docker_data"
-MIGRATED_ROOT = VOLUME + "/docker-root-20261202"
-MAPPER = "/dev/mapper/cordiss-volume-" + VOLUME_ID
 LOCK = "/run/lock/cordiss-docker-root-maintenance.lock"
+
+
+def configure(config):
+    global VOLUME_ID, VOLUME, DATA_ROOT, MIGRATED_ROOT, MAPPER, POOL, POOL_FS
+    global STATE_UID, STATE_GID, VOLUME_SERVICE, VOLUME_TIMER, WATCHDOG_TIMER
+    volume = config['volume']
+    VOLUME_ID = volume['id']
+    VOLUME = "/run/cordiss-volume-" + VOLUME_ID
+    DATA_ROOT = volume['dockerDataRoot']
+    MIGRATED_ROOT = VOLUME + "/" + volume['dockerRootName']
+    MAPPER = "/dev/mapper/cordiss-volume-" + VOLUME_ID
+    POOL, POOL_FS = volume['poolPath'], volume['poolFilesystem']
+    STATE_UID, STATE_GID = volume['stateUid'], volume['stateGid']
+    VOLUME_SERVICE, VOLUME_TIMER = volume['volumeService'], volume['volumeTimer']
+    WATCHDOG_TIMER = volume['watchdogTimer']
 
 
 def run(*args, timeout=90):
@@ -47,8 +58,8 @@ def mount_info(target, pid="self"):
 
 
 def pool_ready():
-    mounts = mount_info("/nas/pool0")
-    return len(mounts) == 1 and mounts[0][1] == "/" and mounts[0][2] == "fuse.cfs"
+    mounts = mount_info(POOL)
+    return len(mounts) == 1 and mounts[0][1] == "/" and mounts[0][2] == POOL_FS
 
 
 def volume_ready():
@@ -65,16 +76,16 @@ def volume_ready():
                 stat.S_ISREG(marker_stat.st_mode) and marker_stat.st_uid == 0 and
                 stat.S_IMODE(marker_stat.st_mode) == 0o444 and
                 marker.read_bytes() == (VOLUME_ID + "\n").encode() and
-                stat.S_ISDIR(state.st_mode) and (state.st_uid, state.st_gid) == (1000, 1000) and
+                stat.S_ISDIR(state.st_mode) and (state.st_uid, state.st_gid) == (STATE_UID, STATE_GID) and
                 stat.S_IMODE(state.st_mode) == 0o700 and state.st_dev == os.stat(VOLUME).st_dev)
     except (FileNotFoundError, OSError):
         return False
 
 
 def volume_service_succeeded():
-    result = systemd_value("cordiss-data-volume.service", "Result")
-    status = systemd_value("cordiss-data-volume.service", "ExecMainStatus")
-    timestamp = systemd_value("cordiss-data-volume.service", "ExecMainExitTimestampMonotonic")
+    result = systemd_value(VOLUME_SERVICE, "Result")
+    status = systemd_value(VOLUME_SERVICE, "ExecMainStatus")
+    timestamp = systemd_value(VOLUME_SERVICE, "ExecMainExitTimestampMonotonic")
     return result == "success" and status == "0" and bool(timestamp and timestamp.isdigit() and int(timestamp) > 0)
 
 
@@ -103,10 +114,10 @@ def recover():
     if not pool_ready():
         return "waiting_pool"
     if not volume_ready() or not volume_service_succeeded():
-        result = run("/usr/bin/systemctl", "start", "cordiss-data-volume.service", timeout=100)
+        result = run("/usr/bin/systemctl", "start", VOLUME_SERVICE, timeout=100)
         if not result or result.returncode != 0 or not volume_ready() or not volume_service_succeeded():
             return "waiting_volume"
-    if not start_timer("cordiss-data-volume.timer"):
+    if not start_timer(VOLUME_TIMER):
         return "waiting_volume_timer"
 
     root_stat = os.lstat(DATA_ROOT)
@@ -134,14 +145,15 @@ def recover():
     elif systemd_value("docker.service", "ActiveState") != "active":
         return "waiting_vendor_docker"
 
-    if not start_timer("cordiss-nas-watchdog.timer"):
+    if not start_timer(WATCHDOG_TIMER):
         return "waiting_watchdog_timer"
     return "ready"
 
 
-def main():
+def main(config_path):
     if os.geteuid() != 0:
         return "not_root"
+    configure(load_config(config_path))
     fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         info = os.fstat(fd)
@@ -158,7 +170,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        print(main())
-    except (OSError, ValueError, RuntimeError):
+        if len(sys.argv) != 2:
+            raise ValueError('config_required')
+        print(main(sys.argv[1]))
+    except (OSError, ValueError, KeyError, RuntimeError):
         print("recovery_unverified")
         sys.exit(1)

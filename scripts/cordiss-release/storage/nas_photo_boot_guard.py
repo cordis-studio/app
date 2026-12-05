@@ -9,16 +9,19 @@ import hashlib
 import os
 import stat
 import subprocess
+import sys
+import nas_recovery_config
+from nas_recovery_config import load_config
 
-PINNED = {
-    '/etc/systemd/system/cordiss-local-photo-bridge.timer':
-        ('6ce20f7eb73e78e8bfd20605f1b915c7f28e59cb6d913867dad153b861ffb6ae', 0o644),
-    '/etc/systemd/system/cordiss-local-photo-bridge.service':
-        ('835d0d979ff4a91cf7bac4eba2030cd8db0b0f3fb7d929526ebe3df8fb28328e', 0o644),
-    '/data/cordiss/ops/local-photo-bridge-20261202/reconcile.py':
-        ('01010aa7f3810ed6ab399e724f4a24a323f02e486401643922466b3621a60fa9', 0o500),
-}
-TIMER = 'cordiss-local-photo-bridge.timer'
+
+def pinned(config):
+    guard = config['guard']
+    return {
+        '/etc/systemd/system/' + guard['timer']: (guard['timerSha256'], 0o644),
+        '/etc/systemd/system/' + guard['service']: (guard['serviceSha256'], 0o644),
+        guard['scriptPath']: (guard['scriptSha256'], 0o500),
+        guard['helperPath']: (guard['helperSha256'], 0o500),
+    }
 
 
 def matches(path, expected_hash, expected_mode):
@@ -45,14 +48,20 @@ def matches(path, expected_hash, expected_mode):
         return False
 
 
-def main():
-    if os.geteuid() != 0 or not all(matches(path, *identity) for path, identity in PINNED.items()):
+def main(config_path):
+    if os.geteuid() != 0:
         return 'waiting_for_verified_photo_config'
-    check = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', TIMER],
+    config = load_config(config_path)
+    if os.path.abspath(nas_recovery_config.__file__) != config['guard']['helperPath']:
+        return 'waiting_for_verified_photo_config'
+    if not all(matches(path, *identity) for path, identity in pinned(config).items()):
+        return 'waiting_for_verified_photo_config'
+    timer = config['guard']['timer']
+    check = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', timer],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     if check.returncode == 0:
         return 'photo_timer_ready'
-    start = subprocess.run(['/usr/bin/systemctl', 'start', TIMER], stdin=subprocess.DEVNULL,
+    start = subprocess.run(['/usr/bin/systemctl', 'start', timer], stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
     if start.returncode != 0:
         return 'waiting_for_photo_timer'
@@ -61,6 +70,8 @@ def main():
 
 if __name__ == '__main__':
     try:
-        print(main())
-    except (OSError, subprocess.TimeoutExpired):
+        if len(sys.argv) != 2:
+            raise ValueError('config_required')
+        print(main(sys.argv[1]))
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
         print('waiting_for_photo_timer')

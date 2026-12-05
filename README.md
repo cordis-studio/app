@@ -9,12 +9,14 @@ Linux 与 NAS 的原生和容器部署方式见 [Linux 部署说明](docs/linux-
 ## 启动与创建账号
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run account:init -- --username admin
 npm start
 ```
 
 初始化命令提示输入首任管理员密码，输入不回显。应用默认打开在 <http://localhost:3000>，未登录时直接显示居中的登录表单。图标栏底部的头像打开「我的」，其中可以编辑个人资料和管理个人 API Key。获授权的用户从「设置 → 身份与权限」管理账号和用户组。各插件按当前账号权限在桌面的图标栏或手机底部导航中提供独立入口。应用数据持久化到项目的 `data/`，可通过 `CORDISS_DATA_DIR` 切换数据目录。停止本机服务用 `Ctrl+C`。
+
+安装时使用 `--ignore-scripts`，以保留经过完整性校验的纯 JavaScript SFTP 依赖；部分系统若自动编译原生扩展，会使 SFTP 功能因完整性检查而不可用。
 
 在运行 CordisS 的电脑上忘记账号密码时，可以运行 `npm run account:reset -- --username admin`，按提示输入并确认新密码。输入不回显，重置后该账号的现有登录会话失效。登录时勾选「记住此设备」，本次会话的有效期为 30 天，未勾选时为 12 小时。
 

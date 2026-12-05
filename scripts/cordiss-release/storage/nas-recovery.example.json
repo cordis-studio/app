@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "volume": {
+    "id": "00000000000000000000000000000000",
+    "poolPath": "/mnt/example-pool",
+    "poolFilesystem": "fuse.cfs",
+    "dockerDataRoot": "/var/lib/docker",
+    "dockerRootName": "docker-root",
+    "stateUid": 1000,
+    "stateGid": 1000,
+    "volumeService": "cordiss-data-volume.service",
+    "volumeTimer": "cordiss-data-volume.timer",
+    "watchdogTimer": "cordiss-nas-watchdog.timer"
+  },
+  "photo": {
+    "opsPath": "/opt/cordiss/photo-bridge",
+    "ipcPath": "/mnt/example-pool/cordiss/photo-ipc",
+    "dockerBinary": "/usr/bin/docker",
+    "containerName": "cordiss-photo-bridge",
+    "componentLabel": "cordiss-photo-bridge",
+    "imageId": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "serviceUid": 1000,
+    "serviceGid": 1000,
+    "mediaGid": 1234,
+    "roots": [
+      { "id": "album", "hostPath": "/mnt/example-pool/photos" },
+      { "id": "backup", "hostPath": "/mnt/example-pool/backup" }
+    ]
+  },
+  "guard": {
+    "timer": "cordiss-photo-bridge.timer",
+    "service": "cordiss-photo-bridge.service",
+    "scriptPath": "/opt/cordiss/photo-bridge/reconcile.py",
+    "helperPath": "/opt/cordiss/photo-bridge/nas_recovery_config.py",
+    "timerSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "serviceSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "scriptSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "helperSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

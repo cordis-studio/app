@@ -21,10 +21,10 @@ description: 用标准 HTTPS 和限时只写 token，把 Agent 所在设备上�
 
 ## 可直接执行的示例
 
-下例使用 curl 和 Python 3 标准库。也可以用任何支持 HTTPS 的客户端。把文件路径换成用户实际指定的路径。可按需设置 `VAULT_FOLDER`、`AGENT_LABEL` 和 `TTL_SECONDS`。
+下例使用 curl 和 Python 3 标准库。也可以用任何支持 HTTPS 的客户端。先将 `CORDISS_SITE` 设为自己的 CordisS HTTPS 地址，并把文件路径换成用户实际指定的路径。可按需设置 `VAULT_FOLDER`、`AGENT_LABEL` 和 `TTL_SECONDS`。
 
 ```sh
-SITE='https://192.0.2.10:8443'
+SITE="${CORDISS_SITE:?Set CORDISS_SITE to your CordisS HTTPS address}"
 API="$SITE/v1/plugins/private-vault/agent"
 FILE='/本机/要上传的文件.pdf'
 VAULT_FOLDER=${VAULT_FOLDER:-/}

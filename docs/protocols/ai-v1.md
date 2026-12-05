@@ -42,7 +42,7 @@ POST 使用 `Content-Type: application/json`，请求体为 `{"input":{}}` 或�
 
 ## CLI
 
-运行 `npm ci` 后，从项目根用 `node ./packages/ai-client/bin/cordiss.mjs` 启动本地 CLI。npm 工作区也链接命令 `cordiss`。以下示例假设宿主已启动、Shell 已经从密钥管理器注入 `CORDISS_API_KEY`，且 Key 含 `actions:discover` 和 `example:read`。
+运行 `npm ci --ignore-scripts` 后，从项目根用 `node ./packages/ai-client/bin/cordiss.mjs` 启动本地 CLI。npm 工作区也链接命令 `cordiss`。以下示例假设宿主已启动、Shell 已经从密钥管理器注入 `CORDISS_API_KEY`，且 Key 含 `actions:discover` 和 `example:read`。
 
 ```sh
 npm exec --offline -- cordiss --help
@@ -71,7 +71,7 @@ npm exec --offline -- cordiss actions run example.hello
 ## 自动化验收
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm test
 ```
 

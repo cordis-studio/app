@@ -5,7 +5,7 @@
 在 CordisS 仓库根目录通过安装后的包走一次完整验证。
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 node --test test/standalone-plugin.test.js
 ```
 

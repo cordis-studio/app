@@ -6,10 +6,11 @@ COPY . .
 # npm may silently skip an optional platform binary after a transient network
 # failure. Verify the build tools are loadable and retry a bounded number of times.
 RUN for attempt in 1 2 3; do \
-      if npm ci --include=optional --no-audit --no-fund && \
+      if npm ci --include=optional --ignore-scripts --no-audit --no-fund && \
         node -e "require('lightningcss'); require('@tailwindcss/oxide'); import('rolldown')"; then break; fi; \
       if [ "$attempt" = 3 ]; then echo 'Unable to install platform build dependencies' >&2; exit 1; fi; \
-    done && npm run build && npm prune --omit=dev
+    done && npm run build && npm prune --omit=dev --ignore-scripts \
+    && node --input-type=module -e "import {verifySftpDependencySeal} from './src/sftp-dependency-seal.js'; await verifySftpDependencySeal()"
 
 FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev ca-certificates util-linux openssl \

@@ -89,7 +89,7 @@ DNS 覆写、统一延迟及链式代理编辑仅在 CordisS 自有内核开放�
 在 CordisS 项目根目录执行下面的命令。
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 node scripts/build-catalog.mjs proxy-services
 npm test
 ```

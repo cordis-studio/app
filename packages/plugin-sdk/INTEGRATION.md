@@ -203,7 +203,7 @@ await catalog.install(unpackedPluginDirectory, { trusted: true, permissions, sco
 ## 验收命令
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run typecheck
 npm test
 npm run build

@@ -1,6 +1,6 @@
 # CordisS 身份插件
 
-`@personal-platform/identity-plugin` 是 Cordis `4.0.0-rc.13` 内置身份插件。Node.js 22.13 或以上。依赖以 `package-lock.json` 固定，用 `npm ci && npm test` 验证。插件代码不包含 React 或表单/资源表组件的副本。
+`@personal-platform/identity-plugin` 是 Cordis `4.0.0-rc.13` 内置身份插件。Node.js 22.13 或以上。依赖以 `package-lock.json` 固定，用 `npm ci --ignore-scripts && npm test` 验证。插件代码不包含 React 或表单/资源表组件的副本。
 
 ## 服务器本机初始化
 

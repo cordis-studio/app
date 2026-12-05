@@ -62,7 +62,7 @@ await publishDevPluginBuild(completedPackageDirectory, watchedPackagePointer)
 ## 验证
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run typecheck
 npm test
 npm run build

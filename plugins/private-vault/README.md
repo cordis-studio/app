@@ -17,7 +17,7 @@ Host 在私密空间插件注册 `/v1/plugins/private-vault/agent` 路由，公�
 需要 Node.js 22.12 或以上。进入本目录执行以下命令。
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm test
 npm run demo
 ```
