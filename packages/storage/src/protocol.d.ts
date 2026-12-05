@@ -97,7 +97,7 @@ export interface TransferCommitOptions {
   /**
    * Trusted host adapter for guarded transfers: after asynchronous request
    * checks, hold the identity database's cross-process write lock while
-   * synchronously refreshing the original session and invoking useCurrent.
+   * synchronously refreshing the original session or scoped API key and invoking useCurrent.
    * The callback includes the final permission checks and inventory rename.
    * A guarded transfer fails closed when this adapter is absent. Transfers
    * prepared without additional permissions retain their existing behavior.
