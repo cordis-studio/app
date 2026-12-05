@@ -9,6 +9,6 @@
 - `proxy-services.runtime`：运行模式和监听设置。
 - `proxy-services.node-view`：当前用户的节点显示偏好。
 
-上述查询不返回控制器密码或订阅凭据。代理设置中的「允许授权 Agent 切换节点」默认关闭。管理员主动开启后，带 `plugins:develop` 和 `device:read` 的平台 Key 才能发现并调用 `proxy-services.select`。仅按用户明确要求提交 `{"input":{"service":"服务ID","group":"分组","node":"目标节点","expectedCurrent":"当前节点"}}`；当前节点为 null 时传 `null`。先从状态读取当前值，收到 409 表示选择已变化，应重新核对，不能盲目覆盖。
+上述查询不返回控制器密码或订阅凭据。代理设置中的「允许授权 Agent 切换节点」默认关闭。管理员主动开启后，带 `plugins:develop` 和 `device:read` 的平台 Key 才能发现并调用 `proxy-services.select`。保存设置会重新加载代理插件，可能暂时中断代理连接。仅按用户明确要求提交 `{"input":{"service":"服务ID","group":"分组","node":"目标节点","expectedCurrent":"当前节点"}}`；当前节点为 null 时传 `null`。先从状态读取当前值，收到 409 表示选择已变化，应重新核对，不能盲目覆盖。
 
 Agent Key 不能通过这些动作更改路由设置或关闭连接。403 表示权限或服务范围不符；服务不可用时，状态接口在 `state` 中报告，其他查询可能返回 503。请求期间授权被撤销时，不会返回已读取的状态。
