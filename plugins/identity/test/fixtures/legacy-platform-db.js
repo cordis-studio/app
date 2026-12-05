@@ -14,3 +14,11 @@ export function restoreLegacyPlatformKeys(db) {
     DROP TABLE plugin_credentials;
   `)
 }
+
+// Some candidate schemas included session origin binding, while the released
+// single-origin schema does not. Reconstruct the same legacy shape from either.
+export function removeSessionOriginIfPresent(db) {
+  if (db.prepare('PRAGMA table_info(sessions)').all().some(column => column.name === 'origin')) {
+    db.exec('ALTER TABLE sessions DROP COLUMN origin')
+  }
+}

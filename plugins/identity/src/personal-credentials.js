@@ -95,6 +95,9 @@ export function createPersonalCredentials({ center, platform, requireSession, ca
     try {
       value = await contributor[method]({ principal, credential, input })
     } catch (error) {
+      if (error?.status === 503 && error.code !== 'credential_storage_unavailable') {
+        fail('credential_provider_unavailable', 503)
+      }
       if (domainErrors.has(error?.code) && domainErrors.get(error.code) === error.status) fail(error.code, error.status)
       fail('credential_provider_unavailable', 503)
     }

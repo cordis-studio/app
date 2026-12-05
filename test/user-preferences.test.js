@@ -62,7 +62,10 @@ test('appearance follows the authenticated user, survives restart, and rejects c
   origin = `http://127.0.0.1:${app.address.port}`
   const afterRestart = await (await request(await login('first'))).json()
   assert.equal(afterRestart.subjectId, first.id)
-  assert.deepEqual({ ...afterRestart.preferences, navigationOrder: undefined }, { ...patch, navigationOrder: undefined })
+  for (const [key, value] of Object.entries(patch)) assert.deepEqual(afterRestart.preferences[key], value)
+  assert.deepEqual(afterRestart.preferences.fileLocationOrder, [])
+  assert.deepEqual(afterRestart.preferences.filePinnedOrder, [])
+  assert.deepEqual(afterRestart.preferences.fileQuickOrder, [])
   assert.equal((await (await request(await login('second'))).json()).subjectId, second.id)
   const backing = await openPluginState(directory)
   try {

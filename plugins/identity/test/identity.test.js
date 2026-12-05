@@ -1,4 +1,4 @@
-import { restoreLegacyPlatformKeys } from './fixtures/legacy-platform-db.js'
+import { removeSessionOriginIfPresent, restoreLegacyPlatformKeys } from './fixtures/legacy-platform-db.js'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -36,6 +36,26 @@ async function login(store, username = 'admin', password = fakePassword) {
 async function bootstrap(store) {
   return store.bootstrapAdministrator({ username: 'admin', password: fakePassword, permissions: [read, write] })
 }
+
+test('locked API key leases validate the exact key and observe revocation', async t => {
+  const store = temporaryStore(t, await temporaryDatabase(t))
+  await bootstrap(store)
+  const session = await login(store)
+  const created = store.createKey(session.principal, { name: 'agent', permissions: [read] })
+  const principal = store.resolveApiKey(created.token)
+  let lease = store.acquireLockedApiKey(principal)
+  try {
+    assert.equal(lease.principal.id, session.principal.id)
+    assert.equal(lease.principal.credential.kind, 'api-key')
+  } finally { lease.release() }
+  lease = store.acquireLockedSession(principal)
+  try { assert.equal(lease.principal, null) } finally { lease.release() }
+  lease = store.acquireLockedApiKey(session.principal)
+  try { assert.equal(lease.principal, null) } finally { lease.release() }
+  store.revokeKey(session.principal, { id: created.key.id })
+  lease = store.acquireLockedApiKey(principal)
+  try { assert.equal(lease.principal, null) } finally { lease.release() }
+})
 
 test('bootstrap is available only once across store connections and persists credentials safely', async t => {
   const databasePath = await temporaryDatabase(t)
@@ -156,7 +176,7 @@ test('session transport validates Origin and resolves only cookies or Bearer cre
   assert.equal(success.status, 200)
   assert.equal(success.headers.get('cache-control'), 'no-store')
   const cookieHeader = success.headers.get('set-cookie')
-  assert.match(cookieHeader, /^cordiss-session-[\w-]{22}=csess_[\w-]+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/)
+  assert.match(cookieHeader, /^cordiss-session=csess_[\w-]+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/)
   const cookie = cookieHeader.split(';', 1)[0]
   const payload = await success.json()
   assert.deepEqual(payload.principal.credential, { kind: 'session' })
@@ -218,7 +238,7 @@ test('remembering the device sets a 30-day same-origin cookie only for valid boo
     const response = await attempt(preference)
     assert.equal(response.status, 200)
     const cookie = response.headers.get('set-cookie')
-    assert.match(cookie, /^cordiss-session-[\w-]{22}=csess_[\w-]+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/)
+    assert.match(cookie, /^cordiss-session=csess_[\w-]+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/)
     ages.push(Number(cookie.match(/Max-Age=(\d+)/)[1]))
     const principal = await response.json()
     assert.equal(principal.principal.username, 'admin')
@@ -236,10 +256,10 @@ test('a version-one database preserves credentials and persists the personal pro
   store.close()
   const database = new DatabaseSync(databasePath)
   restoreLegacyPlatformKeys(database)
+  removeSessionOriginIfPresent(database)
   database.exec(`DROP TABLE api_key_usage; ALTER TABLE api_keys DROP COLUMN disabled;
     DROP TABLE profiles; DROP TABLE passkey_credentials; DROP TABLE oidc_links; DROP TABLE login_history;
     ALTER TABLE api_keys DROP COLUMN expires_at;
-    ALTER TABLE sessions DROP COLUMN origin;
     ALTER TABLE sessions DROP COLUMN created_at;
     PRAGMA user_version = 1;`)
   database.close()
@@ -273,11 +293,11 @@ test('a version-four database retains existing profiles and publication through 
   store.close()
   const previous = new DatabaseSync(databasePath)
   restoreLegacyPlatformKeys(previous)
+  removeSessionOriginIfPresent(previous)
   previous.exec(`DROP TABLE api_key_usage; ALTER TABLE api_keys DROP COLUMN disabled; DROP TABLE login_history;
     ALTER TABLE profiles DROP COLUMN cover;
     ALTER TABLE profiles DROP COLUMN bio;
     ALTER TABLE api_keys DROP COLUMN expires_at;
-    ALTER TABLE sessions DROP COLUMN origin;
     ALTER TABLE sessions DROP COLUMN created_at;
     PRAGMA user_version = 4;`)
   previous.close()
@@ -495,14 +515,14 @@ test('password change attempts are limited per subject', async () => {
   assert.equal((await attempt('subject-two')).status, 200)
 })
 
-test('HTTPS authentication uses an origin-bound secure cookie', async t => {
+test('HTTPS authentication uses a secure host-only cookie', async t => {
   const store = temporaryStore(t, await temporaryDatabase(t))
   await bootstrap(store)
   const origin = 'https://test.invalid'
   const login = createIdentityRoutes(store, { origin, resolveRequestOrigin: () => origin }).find(route => route.path === 'login')
   const response = await login.handle({ request: { headers: { origin } }, input: { username: 'admin', password: fakePassword } })
-  assert.match(response.headers['Set-Cookie'], /^__Host-cordiss-session-[\w-]{22}=csess_.*; Secure$/)
-  assert.throws(() => createIdentityRoutes(store, { origins: ['http://test.invalid'] }), /trusted request origin resolver/)
+  assert.match(response.headers['Set-Cookie'], /^__Host-cordiss-session=csess_.*; Secure$/)
+  assert.throws(() => createIdentityRoutes(store, { origin: 'http://test.invalid' }), /HTTPS origin/)
 })
 
 test('login throttles per request address and omits credentials from error responses', async () => {

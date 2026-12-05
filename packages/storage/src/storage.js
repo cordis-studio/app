@@ -982,7 +982,10 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
 
   function trashEntries(principal, namespace, ids, options) {
     const selection = trashSelection(ids)
-    return mutateTrash(principal, namespace, 'storage:delete', options, scope => commitTrash(scope, selection))
+    return mutateTrash(principal, namespace, 'storage:delete', options, (scope, _assert, publishWithPermission) => {
+      const beforeCommit = options.withCurrentPrincipal ? publish => publishWithPermission([], publish) : undefined
+      return commitTrash(scope, selection, { beforeCommit })
+    }, { requiresRead: Boolean(options.withCurrentPrincipal) })
   }
 
   function emptySnapshot(scope, digest) {
@@ -1212,7 +1215,7 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
 
   async function restoreEntries(principal, namespace, ids, options, name) {
     const selection = trashSelection(ids)
-    return mutateTrash(principal, namespace, 'storage:write', options, async scope => {
+    return mutateTrash(principal, namespace, 'storage:write', options, async (scope, _assert, publishWithPermission) => {
       const records = selection.map(id => getTrash(scope, id))
       const next = new Map(entries)
       const nextTrash = new Map(trash)
@@ -1247,9 +1250,10 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
           seen.add(parent)
         }
       }
-      if (!(await persist(next, objects, initializedHomes, nextTrash))) throw new ServiceError('unavailable')
+      const beforeCommit = options.withCurrentPrincipal ? publish => publishWithPermission([], publish) : undefined
+      if (!(await persist(next, objects, initializedHomes, nextTrash, beforeCommit))) throw new ServiceError('unavailable')
       return restored
-    })
+    }, { requiresRead: Boolean(options.withCurrentPrincipal) })
   }
 
   return Object.freeze({

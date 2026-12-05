@@ -65,7 +65,7 @@ test('v11 credential discovery reflects model eligibility and retains the ownerâ
     })
     const fixture = await seedIdentity(databasePath, password)
     const metadata = new DatabaseSync(databasePath, { readOnly: true })
-    try { assert.equal(metadata.prepare('PRAGMA user_version').get().user_version, 12) }
+    try { assert.equal(metadata.prepare('PRAGMA user_version').get().user_version, 11) }
     finally { metadata.close() }
 
     state = await openPluginState(directory)
@@ -75,8 +75,7 @@ test('v11 credential discovery reflects model eligibility and retains the ownerâ
     const { port } = await host.listen(0)
     const origin = `http://127.0.0.1:${port}`
     host.installActionRoutes({ browserOrigin: origin })
-    await host.mountPlugin('identity', identity, { origin, databasePath, respond: httpResponse,
-      resolveRequestOrigin: host.resolveRequestOrigin })
+    await host.mountPlugin('identity', identity, { origin, databasePath, respond: httpResponse })
 
     function request(path, options) {
       return fetch(origin + identityPath + path, { signal: AbortSignal.timeout(4000), redirect: 'error', ...options })

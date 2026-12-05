@@ -8,7 +8,7 @@ import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { mountServerPlugin } from '@cordiss/plugin-sdk/host/server'
 import identity, { openIdentityStore } from '../plugins/identity/src/index.js'
-import { restoreLegacyPlatformKeys } from '../plugins/identity/test/fixtures/legacy-platform-db.js'
+import { removeSessionOriginIfPresent, restoreLegacyPlatformKeys } from '../plugins/identity/test/fixtures/legacy-platform-db.js'
 import { registerModelGateway } from '../plugins/model-services/gateway.js'
 import { registerProxySubscriptions } from '../plugins/proxy-services/subscriptions.js'
 import { createHost, httpResponse } from '../src/host.js'
@@ -45,7 +45,8 @@ async function seedIdentity(databasePath) {
   const legacy = new DatabaseSync(databasePath)
   try {
     restoreLegacyPlatformKeys(legacy)
-    legacy.exec('ALTER TABLE sessions DROP COLUMN origin; PRAGMA user_version = 10')
+    removeSessionOriginIfPresent(legacy)
+    legacy.exec('PRAGMA user_version = 10')
   } finally {
     legacy.close()
   }
@@ -98,8 +99,7 @@ test('one loopback host routes migrated platform, model and proxy credentials to
   const { port } = await host.listen(0)
   const origin = `http://127.0.0.1:${port}`
   host.installActionRoutes({ browserOrigin: origin })
-  await host.mountPlugin('identity', identity, { origin, databasePath, respond: httpResponse,
-    resolveRequestOrigin: host.resolveRequestOrigin })
+  await host.mountPlugin('identity', identity, { origin, databasePath, respond: httpResponse })
   await host.mountPlugin('fixture-service', {
     inject: ['platformRoutes'],
     apply(ctx) { ctx.platformRoutes.register('sample', { permission: 'fixture:read' }, () => ({ ok: true })) },

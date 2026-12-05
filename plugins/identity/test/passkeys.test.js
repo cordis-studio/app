@@ -207,7 +207,7 @@ test('step-up assertions are single-use, bound to a live session and an exact ap
   assert.deepEqual(issuedSessions, [])
 })
 
-test('passkey ceremonies are isolated by exact HTTPS origin, RP ID and explicit enablement', async t => {
+test('passkey ceremonies are isolated by origin and reject unsuitable relying party IDs', async t => {
   const { createService, issuedSessions } = fixture(t)
   const first = createService(origin)
   const sameRpOtherOrigin = createService('https://fixture.local:3001')
@@ -224,7 +224,8 @@ test('passkey ceremonies are isolated by exact HTTPS origin, RP ID and explicit 
   assert.ok(await first.finishLogin(signed))
   assert.deepEqual(issuedSessions, [{ subjectId: validSession.subjectId, method: 'passkey' }])
 
-  for (const forbidden of ['http://localhost:3000', 'http://fixture.local:3000', 'https://127.0.0.1:3000',
+  assert.equal(createService('http://localhost:3000').enabled, true)
+  for (const forbidden of ['http://fixture.local:3000', 'https://127.0.0.1:3000',
     'https://[::1]:3000', 'https://co.uk', 'https://github.io', 'https://fixture.local.']) {
     const service = createService(forbidden)
     assert.equal(service.enabled, false, forbidden)

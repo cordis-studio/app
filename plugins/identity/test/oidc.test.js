@@ -4,7 +4,6 @@ import test from 'node:test'
 import { transaction } from '../src/database.js'
 import { oidcSchema } from '../src/oidc-schema.js'
 import { createOidcService } from '../src/oidc.js'
-import { originCookieName } from '../src/origins.js'
 import { startTestProvider, testClientId, testClientSecret } from './fixtures/oidc-provider.js'
 
 const origin = 'http://localhost:3100'
@@ -56,8 +55,8 @@ test('OIDC defends against login CSRF, requires an explicit local link and prese
   })
   assert.deepEqual(service.providers(), [{ id: 'fixture', label: { en: 'Test identity', 'zh-CN': '测试身份' } }])
   const unlinked = await authorize()
-  assert.match(unlinked.setCookie, /^cordiss-oidc-[\w-]{22}=[\w-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=300$/)
-  assert.match(service.clearCookie(), /^cordiss-oidc-[\w-]{22}=; .* Max-Age=0$/)
+  assert.match(unlinked.setCookie, /^cordiss-oidc=[\w-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=300$/)
+  assert.match(service.clearCookie(), /^cordiss-oidc=; .* Max-Age=0$/)
   const wrongCookie = await authorize()
   assert.notEqual(unlinked.cookie, wrongCookie.cookie)
   const exchanges = provider.exchanges()
@@ -94,7 +93,7 @@ test('OIDC defends against login CSRF, requires an explicit local link and prese
   assert.deepEqual(await restarted.finish(await authorize('login', {}, restarted)), { purpose: 'login', error: 'sso_not_linked' })
 })
 
-test('OIDC state, callback, binding cookie, and linked session remain on the starting origin', async t => {
+test('OIDC state and callback remain bound to the configured service origin', async t => {
   const { service, authorize, create, provider } = await fixture(t)
   const otherOrigin = 'https://localhost:3443'
   const other = create(otherOrigin)
@@ -105,12 +104,13 @@ test('OIDC state, callback, binding cookie, and linked session remain on the sta
   assert.equal(new URL(flow.authorization.searchParams.get('redirect_uri')).origin, origin)
   const redirected = new URL(flow.url)
   const crossOriginUrl = otherOrigin + redirected.pathname + redirected.search
-  const copiedBinding = `${originCookieName(otherOrigin, 'oidc')}=${flow.cookie.split('=')[1]}`
+  const copiedBinding = `__Host-cordiss-oidc=${flow.cookie.split('=')[1]}`
   const before = provider.exchanges()
   assert.deepEqual(await other.finish({ url: crossOriginUrl, cookie: copiedBinding }), { purpose: 'login', error: 'sso_failed' })
   assert.equal(provider.exchanges(), before)
   assert.deepEqual(await service.finish(flow), { purpose: 'login', subjectId: browserUser.subjectId })
-  await assert.rejects(other.start({ providerId, purpose: 'link', ...otherUser }), { code: 'unauthenticated' })
+  await assert.rejects(other.start({ providerId, purpose: 'link', ...otherUser, sessionDigest: browserUser.sessionDigest }),
+    { code: 'unauthenticated' })
   const otherFlow = await authorize('login', {}, other)
   assert.equal(new URL(otherFlow.authorization.searchParams.get('redirect_uri')).origin, otherOrigin)
   assert.deepEqual(await other.finish(otherFlow), { purpose: 'login', subjectId: browserUser.subjectId })
@@ -201,7 +201,7 @@ test('OIDC only accepts explicitly enabled loopback HTTP and configured confiden
     ...adapters, origin, environment: {}, providers: [{ ...provider, allowLoopbackHttp: true, clientAuth: 'client_secret_post' }],
   }), /configured secret/)
   const unnamed = createOidcService({ origin: 'https://app.example' })
-  assert.match(unnamed.clearCookie(), /^__Host-cordiss-oidc-[\w-]{22}=; .* Max-Age=0; Secure$/)
+  assert.match(unnamed.clearCookie(), /^__Host-cordiss-oidc=; .* Max-Age=0; Secure$/)
   assert.deepEqual(unnamed.providers(), [])
   unnamed.close()
 })

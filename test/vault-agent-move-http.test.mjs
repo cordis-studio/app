@@ -26,7 +26,7 @@ test('an agent moves an approved folder through the real authorization page', { 
     await rm(directory, { recursive: true, force: true })
   })
   const identity = openIdentityStore({ databasePath: join(directory, 'identity/identity.sqlite') })
-  let apiKey, writeKey
+  let apiKey, writeKey, trashKey, trashKeyId, blindTrashKey, blindWriteKey
   try {
     await identity.bootstrapAdministrator({ username, password, permissions: administratorPermissions })
     const session = await identity.login({ username, password })
@@ -34,6 +34,14 @@ test('an agent moves an approved folder through the real authorization page', { 
       { name: 'fixture-agent', permissions: ['storage:access', 'storage:read'] }).token
     writeKey = identity.createKey(session.principal,
       { name: 'fixture-writer', permissions: ['storage:access', 'storage:read', 'storage:write'] }).token
+    const trashCredential = identity.createKey(session.principal,
+      { name: 'fixture-trash', permissions: ['storage:access', 'storage:read', 'storage:write', 'storage:delete'] })
+    trashKey = trashCredential.token
+    trashKeyId = trashCredential.key.id
+    blindTrashKey = identity.createKey(session.principal,
+      { name: 'fixture-blind-delete', permissions: ['storage:access', 'storage:delete'] }).token
+    blindWriteKey = identity.createKey(session.principal,
+      { name: 'fixture-blind-write', permissions: ['storage:access', 'storage:write'] }).token
   }
   finally { identity.close() }
   app = await startApplication({ port: 0, bindHost: '127.0.0.1', dataDirectory: directory,
@@ -86,6 +94,28 @@ test('an agent moves an approved folder through the real authorization page', { 
   assert.equal(agentRename.status, 200)
   const agentRead = await fetch(origin + storage + '/entries/' + agentFile.id + '/content', { headers: bearer(apiKey) })
   assert.equal(await agentRead.text(), 'agent-file')
+  const agentTrash = (key, id) => fetch(origin + storage + '/trash', { method: 'POST',
+    headers: { ...bearer(key), 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) })
+  assert.equal((await agentTrash(writeKey, agentFile.id)).status, 403)
+  assert.equal((await agentTrash(blindTrashKey, agentFile.id)).status, 403)
+  assert.equal((await agentTrash(trashKey, agentFile.id)).status, 201)
+  const listedTrash = await fetch(origin + storage + '/trash', { headers: bearer(apiKey) })
+  assert.ok((await listedTrash.json()).entries.some(entry => entry.id === agentFile.id))
+  const purge = await fetch(origin + storage + '/trash/' + agentFile.id, { method: 'DELETE', headers: bearer(trashKey) })
+  assert.equal(purge.status, 403)
+  const blindRestore = await fetch(origin + storage + '/trash/' + agentFile.id + '/restore', { method: 'POST',
+    headers: { ...bearer(blindWriteKey), 'Content-Type': 'application/json' }, body: '{}' })
+  assert.equal(blindRestore.status, 403)
+  const restore = await fetch(origin + storage + '/trash/' + agentFile.id + '/restore', { method: 'POST',
+    headers: { ...bearer(writeKey), 'Content-Type': 'application/json' }, body: '{}' })
+  assert.equal(restore.status, 200)
+  assert.equal(await (await fetch(origin + storage + '/entries/' + agentFile.id + '/content', { headers: bearer(apiKey) })).text(), 'agent-file')
+  const manager = openIdentityStore({ databasePath: join(directory, 'identity/identity.sqlite') })
+  try {
+    const session = await manager.login({ username, password })
+    manager.revokeKey(session.principal, { id: trashKeyId })
+  } finally { manager.close() }
+  assert.equal((await agentTrash(trashKey, agentFile.id)).status, 401)
 
   const base = origin + '/v1/plugins/private-vault/agent'
   async function challenge(source, ttl) {
@@ -105,11 +135,12 @@ test('an agent moves an approved folder through the real authorization page', { 
     const body = request.postDataBuffer()
     if (body?.includes(spacePassword)) secretOnWire.push(true)
   })
-  async function approve(challenge) {
+  async function approve(challenge, expectedSource) {
     const page = await context.newPage()
     await page.goto(challenge.verification_uri)
     await page.getByRole('heading', { name: '私密空间移动授权' }).waitFor()
     await page.getByText(challenge.user_code, { exact: true }).waitFor()
+    await page.getByText(expectedSource, { exact: true }).waitFor()
     const pin = page.getByRole('group', { name: '目标空间密码' })
     await pin.focus()
     await page.keyboard.type(spacePassword)
@@ -126,7 +157,7 @@ test('an agent moves an approved folder through the real authorization page', { 
   const challengeA = await challenge(folder)
   const sourceEndpoint = base + '/requests/' + new URL(challengeA.verification_uri).pathname.split('/').at(-1) + '/source'
   assert.notEqual((await fetch(sourceEndpoint, { headers: bearer(apiKey) })).status, 200)
-  const token = await approve(challengeA)
+  const token = await approve(challengeA, '/待移动 · 5 字节')
   const deniedUpload = await fetch(base + '/files/' + random(), { method: 'PUT', headers: bearer(token.access_token), body: 'x' })
   assert.equal(deniedUpload.status, 403)
   const moved = await fetch(token.move_endpoint, { method: 'POST', headers: bearer(token.access_token) })
@@ -143,7 +174,7 @@ test('an agent moves an approved folder through the real authorization page', { 
   assert.ok(entries.some(e => e.name === '空目录'))
 
   const changed = await mkdir('会变化')
-  const challengeB = await challenge(changed), tokenB = await approve(challengeB)
+  const challengeB = await challenge(changed), tokenB = await approve(challengeB, '/会变化 · 0 字节')
   const renamed = await request(storage + '/entries/' + changed.id, { method: 'PATCH',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ parentId: null, name: '已更名' }) })
   assert.equal(renamed.status, 200)
@@ -170,7 +201,7 @@ test('an agent moves an approved folder through the real authorization page', { 
   assert.equal((await fetch(base + '/moves', { method: 'POST', headers: bearer(uploadToken.access_token) })).status, 403)
 
   const expiredSource = await mkdir('授权到期')
-  const expires = await challenge(expiredSource, 3), expiringToken = await approve(expires)
+  const expires = await challenge(expiredSource, 3), expiringToken = await approve(expires, '/授权到期 · 0 字节')
   await new Promise(resolve => setTimeout(resolve, 3100))
   const expired = await fetch(expiringToken.move_endpoint, { method: 'POST', headers: bearer(expiringToken.access_token) })
   assert.equal(expired.status, 401)

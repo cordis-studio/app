@@ -76,9 +76,10 @@ function namespaceFor(params) {
   return params.kind + ':' + params.namespaceId
 }
 
-function trashOwner({ principal, params, request }) {
+function trashOwner({ principal, params, request }, allowApiKey = false) {
   queryValues(request)
-  if (principal.kind !== 'user' || principal.id !== params.namespaceId || principal.credential?.kind !== 'session') {
+  if (principal.kind !== 'user' || principal.id !== params.namespaceId ||
+      !(principal.credential?.kind === 'session' || allowApiKey && principal.credential?.kind === 'api-key')) {
     throw new ServiceError('forbidden')
   }
   return 'user:' + principal.id
@@ -96,8 +97,10 @@ function trashMutation({ principal, request, origin, lifecycle, reauthorize, ver
   }
 }
 
-export function createTransferCommitGuard({ principal, signal, reauthorize, verifyPrincipal, acquireLockedSession }) {
-  if (typeof reauthorize !== 'function' || typeof verifyPrincipal !== 'function' || !(signal instanceof AbortSignal)) {
+export function createTransferCommitGuard({ principal, signal, reauthorize, verifyPrincipal, acquireLockedSession,
+  credentialKind = 'session' }) {
+  if (typeof reauthorize !== 'function' || typeof verifyPrincipal !== 'function' || !(signal instanceof AbortSignal) ||
+      !['session', 'api-key'].includes(credentialKind)) {
     throw new ServiceError('unavailable')
   }
   return {
@@ -105,7 +108,7 @@ export function createTransferCommitGuard({ principal, signal, reauthorize, veri
     async refreshPrincipal() {
       if (await reauthorize() !== true) return null
       const current = await verifyPrincipal(principal)
-      if (current && current.credential?.kind !== 'session') throw new ServiceError('forbidden')
+      if (current && current.credential?.kind !== credentialKind) throw new ServiceError('forbidden')
       return current
     },
     async withCurrentPrincipal(useCurrent) {
@@ -130,7 +133,7 @@ export function createTransferCommitGuard({ principal, signal, reauthorize, veri
           const current = lease.principal
           if (!current) throw new ServiceError('unauthenticated')
           if (current.kind !== 'user' || current.id !== principal.id ||
-              current.credential?.kind !== 'session' ||
+              current.credential?.kind !== credentialKind ||
               !Array.isArray(current.permissions) || !current.permissions.includes(storagePermission)) {
             throw new ServiceError('forbidden')
           }
@@ -154,6 +157,14 @@ export function createTransferCommitGuard({ principal, signal, reauthorize, veri
 function transferMutation(context) {
   const mutation = trashMutation(context)
   return createTransferCommitGuard({ ...context, signal: mutation.signal })
+}
+
+function recoverableTrashMutation(context) {
+  if (context.principal.credential?.kind !== 'api-key') return trashMutation(context)
+  if (typeof context.acquireLockedApiKey !== 'function') throw new ServiceError('unavailable')
+  return createTransferCommitGuard({ ...context, credentialKind: 'api-key',
+    signal: AbortSignal.any([context.lifecycle, context.request.signal]),
+    acquireLockedSession: context.acquireLockedApiKey })
 }
 
 // The original endpoint accepted a bodyless POST. Read the optional bounded
@@ -189,7 +200,7 @@ function filenameHeader(name) {
   return "attachment; filename*=UTF-8''" + encoded
 }
 
-function createRoutesPlugin(name, service, routes, respond, verifyPrincipal, origin, acquireLockedSession) {
+function createRoutesPlugin(name, service, routes, respond, verifyPrincipal, origin, acquireLockedSession, acquireLockedApiKey) {
   if (!service || typeof respond !== 'function') {
     throw new TypeError('A host-bound service and response factory are required')
   }
@@ -203,7 +214,7 @@ function createRoutesPlugin(name, service, routes, respond, verifyPrincipal, ori
       for (const [path, options, handle] of routes) {
         ctx.platformRoutes.register(path, options, async (request, context) => {
           try {
-            return await handle({ ...context, request, lifecycle, service, respond, verifyPrincipal, origin, acquireLockedSession })
+            return await handle({ ...context, request, lifecycle, service, respond, verifyPrincipal, origin, acquireLockedSession, acquireLockedApiKey })
           } catch (error) {
             const status = error instanceof ServiceError ? statuses.get(error.code) : undefined
             return respond(status ?? 500, { error: status ? error.code : 'internal_error' })
@@ -335,11 +346,11 @@ const storageRoutes = [
       return context.service.cancelPermanentDelete(context.principal, namespace, snapshot, options)
     }],
   ['user/:namespaceId/trash', { method: 'GET', permission: storagePermission },
-    async context => ({ entries: await context.service.listTrash(context.principal, trashOwner(context)) })],
+    async context => ({ entries: await context.service.listTrash(context.principal, trashOwner(context, true)) })],
   ['user/:namespaceId/trash', { method: 'POST', permission: storagePermission, ...jsonOptions },
     async context => {
-      const namespace = trashOwner(context)
-      const options = trashMutation(context)
+      const namespace = trashOwner(context, true)
+      const options = recoverableTrashMutation(context)
       const form = formValues(context.input, ['id', 'ids'])
       if (Object.keys(form).length !== 1) throw new ServiceError('invalid_input')
       if (Object.hasOwn(form, 'ids')) {
@@ -380,15 +391,15 @@ const storageRoutes = [
     }],
   ['user/:namespaceId/trash/restore', { method: 'POST', permission: storagePermission, ...jsonOptions },
     async context => {
-      const namespace = trashOwner(context)
-      const options = trashMutation(context)
+      const namespace = trashOwner(context, true)
+      const options = recoverableTrashMutation(context)
       const { ids } = formValues(context.input, ['ids'])
       return { entries: await context.service.restoreManyFromTrash(context.principal, namespace, ids, options) }
     }],
   ['user/:namespaceId/trash/:id/restore', { method: 'POST', permission: storagePermission, ...jsonOptions },
     context => {
-      const namespace = trashOwner(context)
-      const options = trashMutation(context)
+      const namespace = trashOwner(context, true)
+      const options = recoverableTrashMutation(context)
       const { name } = formValues(context.input, ['name'])
       return context.service.restoreTrash(context.principal, namespace, context.params.id, { ...options, name })
     }],
@@ -431,12 +442,15 @@ const taskRoutes = [
     }],
 ]
 
-export function createStorageRoutesPlugin({ respond, storage, verifyPrincipal, origin, acquireLockedSession }) {
+export function createStorageRoutesPlugin({ respond, storage, verifyPrincipal, origin, acquireLockedSession, acquireLockedApiKey }) {
   if (typeof verifyPrincipal !== 'function') throw new TypeError('The host principal verifier is required')
   if (acquireLockedSession !== undefined && typeof acquireLockedSession !== 'function') {
     throw new TypeError('The host locked session provider must be a function')
   }
-  return createRoutesPlugin('platform-storage-routes', storage, storageRoutes, respond, verifyPrincipal, origin, acquireLockedSession)
+  if (acquireLockedApiKey !== undefined && typeof acquireLockedApiKey !== 'function') {
+    throw new TypeError('The host locked API key provider must be a function')
+  }
+  return createRoutesPlugin('platform-storage-routes', storage, storageRoutes, respond, verifyPrincipal, origin, acquireLockedSession, acquireLockedApiKey)
 }
 
 export function createTaskRoutesPlugin({ respond, tasks }) {

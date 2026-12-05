@@ -1,4 +1,4 @@
-import { restoreLegacyPlatformKeys } from '../plugins/identity/test/fixtures/legacy-platform-db.js'
+import { removeSessionOriginIfPresent, restoreLegacyPlatformKeys } from '../plugins/identity/test/fixtures/legacy-platform-db.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -39,12 +39,12 @@ test('public-facing profiles are opt-in, project only selected fields and revoke
   // Opening the current schema over actual v3 data must keep existing profiles private.
   const oldDatabase = new DatabaseSync(databasePath)
   restoreLegacyPlatformKeys(oldDatabase)
+  removeSessionOriginIfPresent(oldDatabase)
   oldDatabase.exec(`DROP TABLE api_key_usage; ALTER TABLE api_keys DROP COLUMN disabled; DROP TABLE login_history;
     ALTER TABLE profiles DROP COLUMN cover;
     ALTER TABLE profiles DROP COLUMN bio;
     ALTER TABLE profiles DROP COLUMN published;
     ALTER TABLE api_keys DROP COLUMN expires_at;
-    ALTER TABLE sessions DROP COLUMN origin;
     ALTER TABLE sessions DROP COLUMN created_at;
     PRAGMA user_version = 3;`)
   oldDatabase.close()

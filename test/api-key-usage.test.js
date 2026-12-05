@@ -37,8 +37,7 @@ async function setup(t) {
   const address = await host.listen(0)
   const origin = `http://${address.address}:${address.port}`
   host.installActionRoutes({ browserOrigin: origin })
-  await host.mountPlugin('identity', identity, { databasePath, origin, respond: host.respond,
-    resolveRequestOrigin: host.resolveRequestOrigin })
+  await host.mountPlugin('identity', identity, { databasePath, origin, respond: host.respond })
   await host.mountPlugin('probe', {
     inject: ['platformRoutes', 'platformActions'],
     apply(ctx) {

@@ -1,4 +1,4 @@
-import { restoreLegacyPlatformKeys } from './fixtures/legacy-platform-db.js'
+import { removeSessionOriginIfPresent, restoreLegacyPlatformKeys } from './fixtures/legacy-platform-db.js'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -121,7 +121,8 @@ test('version-eight databases migrate group metadata without losing memberships 
   store.close()
   const legacy = new DatabaseSync(databasePath)
   restoreLegacyPlatformKeys(legacy)
-  legacy.exec('ALTER TABLE groups DROP COLUMN description; ALTER TABLE groups DROP COLUMN disabled; ALTER TABLE sessions DROP COLUMN origin; PRAGMA user_version = 8;')
+  removeSessionOriginIfPresent(legacy)
+  legacy.exec('ALTER TABLE groups DROP COLUMN description; ALTER TABLE groups DROP COLUMN disabled; PRAGMA user_version = 8;')
   legacy.close()
   const migrated = open()
   const actor = migrated.resolveSession(session.token)

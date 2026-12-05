@@ -249,7 +249,7 @@ export function openIdentityStore({ databasePath, sessionTtlMs = day / 2 } = {})
   // Bound directly to the trusted host, never to a plugin context. The host
   // synchronously publishes and releases this lease without yielding. No
   // caller-supplied callback is exposed to the identity provider.
-  function acquireLockedSession(principal) {
+  function acquireLockedPrincipal(principal, kind) {
     if (closed) throw new Error('Identity store is closed')
     let acquired = false
     try {
@@ -275,7 +275,7 @@ export function openIdentityStore({ databasePath, sessionTtlMs = day / 2 } = {})
         }
       }
       const credential = issued.get(principal)
-      const refreshed = credential?.kind === 'session' ? refreshPrincipal(principal) : null
+      const refreshed = credential?.kind === kind ? refreshPrincipal(principal) : null
       const current = refreshed?.kind === 'user' && refreshed.id === principal.id &&
         principal.kind === 'user' ? refreshed : null
       let open = true
@@ -293,6 +293,9 @@ export function openIdentityStore({ databasePath, sessionTtlMs = day / 2 } = {})
       if (acquired) releaseLockedTransaction()
     }
   }
+
+  function acquireLockedSession(principal) { return acquireLockedPrincipal(principal, 'session') }
+  function acquireLockedApiKey(principal) { return acquireLockedPrincipal(principal, 'api-key') }
 
   function sessionActor(principal, permissions = []) {
     const actor = refreshPrincipal(principal)
@@ -999,7 +1002,7 @@ export function openIdentityStore({ databasePath, sessionTtlMs = day / 2 } = {})
 
   return {
     credentialCenter, personalCredentials,
-    resolveSession, resolveApiKey, refreshPrincipal, acquireLockedSession, readGroupIds, canReceiveNotice, canViewEligibleSubject, bootstrapAdministrator, login, logout,
+    resolveSession, resolveApiKey, refreshPrincipal, acquireLockedSession, acquireLockedApiKey, readGroupIds, canReceiveNotice, canViewEligibleSubject, bootstrapAdministrator, login, logout,
     listSessions, revokeSession, revokeOtherSessions, listLoginHistory,
     sessionBinding, confirmPassword,
     useAuthentication(factory, options) {

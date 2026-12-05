@@ -57,8 +57,7 @@ test('a host-approved new plugin defines and reuses a scoped credential type acr
   t.after(() => host.close())
   const { port } = await host.listen(0)
   const origin = `http://127.0.0.1:${port}`
-  await host.mountPlugin('identity', identity, { databasePath, origin, respond: httpResponse,
-    resolveRequestOrigin: host.resolveRequestOrigin })
+  await host.mountPlugin('identity', identity, { databasePath, origin, respond: httpResponse })
   const request = (path, { cookie, bearer, input } = {}) => fetch(origin + path, {
     ...(input !== undefined && { method: 'POST', body: JSON.stringify(input) }),
     headers: {

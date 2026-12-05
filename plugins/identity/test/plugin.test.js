@@ -54,7 +54,7 @@ test('Cordis provider propagates authenticated principal, gates session mutation
   await ctx.use(TestRoutes)
   await ctx.use(TestActions)
   let lockedSession, subjectEligibility
-  const fiber = ctx.use(identity, { databasePath, origin, allowLegacyLoopbackOrigin: true, respond: (status, body, headers) => ({ status, body, headers }),
+  const fiber = ctx.use(identity, { databasePath, origin, respond: (status, body, headers) => ({ status, body, headers }),
     onLockedSession: guard => { lockedSession = guard }, onSubjectEligibility: check => { subjectEligibility = check } })
   await fiber
   assert.equal(fiber.state, FiberState.ACTIVE)

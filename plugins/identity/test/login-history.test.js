@@ -1,4 +1,4 @@
-import { restoreLegacyPlatformKeys } from './fixtures/legacy-platform-db.js'
+import { removeSessionOriginIfPresent, restoreLegacyPlatformKeys } from './fixtures/legacy-platform-db.js'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -69,7 +69,8 @@ test('v6 upgrade preserves sessions, backfills known login times and caps retain
   store.close()
   const db = new DatabaseSync(databasePath)
   restoreLegacyPlatformKeys(db)
-  db.exec('DROP TABLE api_key_usage; ALTER TABLE api_keys DROP COLUMN disabled; DROP TABLE login_history; ALTER TABLE sessions DROP COLUMN origin; PRAGMA user_version = 6;')
+  removeSessionOriginIfPresent(db)
+  db.exec('DROP TABLE api_key_usage; ALTER TABLE api_keys DROP COLUMN disabled; DROP TABLE login_history; PRAGMA user_version = 6;')
   db.prepare('UPDATE sessions SET created_at = NULL WHERE digest = ?').run(tokenDigest(legacy.token, 'csess_'))
   db.close()
 

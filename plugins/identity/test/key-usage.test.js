@@ -1,4 +1,4 @@
-import { restoreLegacyPlatformKeys } from './fixtures/legacy-platform-db.js'
+import { removeSessionOriginIfPresent, restoreLegacyPlatformKeys } from './fixtures/legacy-platform-db.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -23,7 +23,8 @@ test('upgrades v7 without invented history, retains real events across restarts 
 
   const legacy = new DatabaseSync(databasePath)
   restoreLegacyPlatformKeys(legacy)
-  legacy.exec('DROP TABLE api_key_usage; ALTER TABLE api_keys DROP COLUMN disabled; ALTER TABLE sessions DROP COLUMN origin; PRAGMA user_version = 7')
+  removeSessionOriginIfPresent(legacy)
+  legacy.exec('DROP TABLE api_key_usage; ALTER TABLE api_keys DROP COLUMN disabled; PRAGMA user_version = 7')
   legacy.close()
   store = openIdentityStore({ databasePath })
   const owner = store.resolveSession(session.token)

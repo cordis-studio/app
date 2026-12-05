@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
+import { getPublicSuffix } from 'tldts'
 import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
 } from '@simplewebauthn/server'
@@ -72,8 +73,10 @@ function checkResponse(response) {
 export function createPasskeyService({ origin, sql, transaction, sessionBinding, issueSession }) {
   const url = new URL(origin)
   const rpID = url.hostname
+  const suffix = getPublicSuffix(rpID, { allowPrivateDomains: true })
+  const registrable = rpID === 'localhost' || Boolean(suffix && suffix !== rpID)
   const enabled = (url.protocol === 'https:' || (url.protocol === 'http:' && rpID === 'localhost')) &&
-    !isIP(rpID.replace(/^\[|\]$/g, '')) && !rpID.endsWith('.')
+    !isIP(rpID.replace(/^\[|\]$/g, '')) && !rpID.endsWith('.') && registrable
   const pending = new Map()
   let closed = false
 

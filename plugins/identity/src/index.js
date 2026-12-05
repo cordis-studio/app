@@ -13,7 +13,7 @@ export { IdentityError } from './errors.js'
 export { identityPermissions } from './permissions.js'
 export { openIdentityStore } from './store.js'
 
-const options = new Set(['databasePath', 'origin', 'respond', 'sessionTtlMs', 'onGroupLookup', 'onNoticeAccess', 'onSubjectEligibility', 'onLockedSession', 'onBackupDelegation', 'oidcProviders'])
+const options = new Set(['databasePath', 'origin', 'respond', 'sessionTtlMs', 'onGroupLookup', 'onNoticeAccess', 'onSubjectEligibility', 'onLockedSession', 'onLockedApiKey', 'onBackupDelegation', 'oidcProviders'])
 const virtualGalleryPermission = 'media:virtual:session'
 const virtualGalleryRoutes = new Set([
   '/v1/plugins/media/shared-photo-sources', '/v1/plugins/media/shared-photo-directories',
@@ -54,6 +54,9 @@ const Config = {
       if (config.onLockedSession !== undefined && typeof config.onLockedSession !== 'function') {
         return issue('Identity requires a host callback for locked session publication')
       }
+      if (config.onLockedApiKey !== undefined && typeof config.onLockedApiKey !== 'function') {
+        return issue('Identity requires a host callback for locked API key publication')
+      }
       if (config.onBackupDelegation !== undefined && typeof config.onBackupDelegation !== 'function') {
         return issue('Identity requires a host callback for backup delegation')
       }
@@ -90,6 +93,10 @@ export default {
       config.onLockedSession(store.acquireLockedSession)
       return () => config.onLockedSession(undefined)
     }, 'bind the host locked session publication')
+    if (config.onLockedApiKey) ctx.effect(() => {
+      config.onLockedApiKey(store.acquireLockedApiKey)
+      return () => config.onLockedApiKey(undefined)
+    }, 'bind the host locked API key publication')
     if (config.onBackupDelegation) ctx.effect(() => {
       // Only the host passes this narrow adapter to its backup scheduler.
       // The stored key is scoped to the owner's read and task capabilities;

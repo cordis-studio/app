@@ -165,6 +165,7 @@ export async function startApplication(inputConfig, options = {}) {
   let noticeAccess
   let subjectEligibility
   let lockedSession
+  let lockedApiKey
   let dataRootLease
   let preacquiredRuntimeLocks
   let fishMcpProxy
@@ -279,6 +280,7 @@ export async function startApplication(inputConfig, options = {}) {
       onNoticeAccess: lookup => { noticeAccess = lookup },
       onSubjectEligibility: check => { subjectEligibility = check },
       onLockedSession: guard => { lockedSession = guard },
+      onLockedApiKey: guard => { lockedApiKey = guard },
       onBackupDelegation: service => { backupDelegation = service },
     }))
     inbox = await openPlatformInbox({ dataDirectory: config.dataDirectory, state: pluginState.forPlugin('platform-inbox'),
@@ -325,6 +327,10 @@ export async function startApplication(inputConfig, options = {}) {
       acquireLockedSession: principal => {
         if (typeof lockedSession !== 'function') throw new Error('Locked identity publication is unavailable')
         return lockedSession(principal)
+      },
+      acquireLockedApiKey: principal => {
+        if (typeof lockedApiKey !== 'function') throw new Error('Locked API key publication is unavailable')
+        return lockedApiKey(principal)
       },
     })))
     let localPhoto
