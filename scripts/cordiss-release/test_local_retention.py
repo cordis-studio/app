@@ -36,9 +36,11 @@ class FakeDocker:
     def users(self, identity):
         return identity in self.in_use
 
-    def remove(self, name):
-        self.removed.append(name)
-        self.images.pop(name)
+    def remove(self, identity):
+        self.removed.append(identity)
+        names = [name for name, value in self.images.items() if value['Id'] == identity]
+        for name in names:
+            self.images.pop(name)
         return True
 
 
@@ -80,7 +82,7 @@ class LocalRetentionTests(unittest.TestCase):
         self.engine.in_use.add(image(3))
         result = self.clean()
         self.assertEqual(result['removedImages'], 1)
-        self.assertEqual(self.engine.removed, [tag(1)])
+        self.assertEqual(self.engine.removed, [image(1)])
         self.assertTrue(all(tag(n) in self.engine.images for n in range(2, 7)))
 
     def test_keeps_recent_pending_and_base_images(self):
@@ -90,7 +92,18 @@ class LocalRetentionTests(unittest.TestCase):
         self.profile['baseRelease'] = str(first)
         self.add_release(7, status='target_prepared', identity=image(3))
         self.clean()
-        self.assertEqual(self.engine.removed, [tag(4)])
+        self.assertEqual(self.engine.removed, [image(4)])
+
+    def test_local_self_digest_is_removed_but_other_digests_are_kept(self):
+        for number in range(1, 7):
+            self.add_release(number)
+        self.engine.images[tag(1)]['RepoDigests'] = [tag(1).rsplit(':', 1)[0] + '@' + image(1)]
+        self.engine.images[tag(2)]['RepoDigests'] = ['other-repository@' + image(2)]
+        self.engine.images[tag(3)]['RepoDigests'] = [tag(3).rsplit(':', 1)[0] + '@' + image(99)]
+        result = self.clean()
+        self.assertEqual(result['removedImages'], 1)
+        self.assertEqual(self.engine.removed, [image(1)])
+        self.assertTrue(all(tag(number) in self.engine.images for number in range(2, 7)))
 
     def test_fewer_than_three_available_images_does_not_cleanup(self):
         for number in range(1, 5):

@@ -90,8 +90,11 @@ class Docker:
         require(result.returncode == 0, 'local_retention_docker_unverified')
         return bool(result.stdout.strip())
 
-    def remove(self, tag):
-        return self.run('image', 'rm', '--no-prune', tag).returncode == 0
+    def remove(self, identity):
+        # Removing only the tag can leave the same locally generated digest
+        # and all of the image's layers behind.  The caller has already
+        # verified that the image has no other references or container users.
+        return self.run('image', 'rm', identity).returncode == 0
 
 
 def cleanup(profile, *, engine=None, now=None):
@@ -123,11 +126,18 @@ def cleanup(profile, *, engine=None, now=None):
             continue
         image = engine.inspect(item['tag'])
         labels = (image or {}).get('Config', {}).get('Labels') or {}
+        # Newer Docker versions report a locally generated digest even for an
+        # image that has never been pushed.  Only accept the digest that names
+        # this exact candidate repository and image ID; any other reference
+        # could belong to a user and must prevent removal.
+        own_digest = item['tag'].rsplit(':', 1)[0] + '@' + item['id']
+        digests = (image or {}).get('RepoDigests') or []
         if not (image and image.get('Id') == item['id'] and image.get('RepoTags') == [item['tag']] and
-                not image.get('RepoDigests') and labels.get('io.cordiss.git-revision') == item['revision']):
+                (not digests or digests == [own_digest]) and
+                labels.get('io.cordiss.git-revision') == item['revision']):
             skipped += 1
             continue
-        if engine.users(item['id']) or not engine.remove(item['tag']):
+        if engine.users(item['id']) or not engine.remove(item['id']):
             skipped += 1
         else:
             removed += 1
