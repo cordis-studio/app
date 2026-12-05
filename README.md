@@ -6,6 +6,8 @@ Linux 与 NAS 的原生和容器部署方式见 [Linux 部署说明](docs/linux-
 
 在运行中的 CordisS 打开 `/docs/`，默认浏览给人看的使用指南。把同站点的 `/docs/ai/` 发给 agent，即可直接读取 AI 接入文档与 Skill 的原文链接。对应的结构化目录是 `/docs/ai/index.json`。全部资料仍可通过 `/docs/raw/` 和 `/docs/index.json` 获取。插件的登记方式见[为服务登记文档](src/handbook/publishing.md)。
 
+原创代码与文档采用 [CordisS 非商业使用许可](LICENSE.md)：允许非商业使用、修改和部署；商业用途及有偿代部署、托管等服务须获得相关权利人的书面授权。各权利人保留自行使用及另行授权其作品的权利。另有许可标记的第三方材料按其原有许可使用。
+
 ## 启动与创建账号
 
 ```sh
