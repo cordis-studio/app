@@ -31,6 +31,76 @@ description: 用标准 HTTPS 和所有者授权，将本机文件上传或将 Co
 
 所有移动工作在 NAS 上执行，不把文件内容发回 Agent。原文件有变化、权限被收回、密文验证失败或目标索引已变化时，不主动移除原文件。
 
+### 移动示例
+
+先按上文查到 `SOURCE_ID` 和其 `PARENT_ID`；源条目在个人文件区根目录时将 `PARENT_ID` 留空。设置 `CORDISS_SITE` 为该实例的 HTTPS 地址；不要把凭据放进命令行参数。
+
+```sh
+SITE="${CORDISS_SITE:?Set CORDISS_SITE to your CordisS HTTPS address}"
+SOURCE_ID="${SOURCE_ID:?Set SOURCE_ID to the selected entry ID}"
+PARENT_ID=${PARENT_ID:-}
+VAULT_FOLDER=${VAULT_FOLDER:-/}
+AGENT_LABEL=${AGENT_LABEL:-文件移动会话}
+umask 077
+RUN=$(mktemp -d)
+python3 - "$SOURCE_ID" "$PARENT_ID" "$VAULT_FOLDER" "$AGENT_LABEL" "${TTL_SECONDS:-}" > "$RUN/move-request.json" <<'PY'
+import json, sys
+source, parent, folder, label, ttl = sys.argv[1:]
+value = dict(client=label, source_id=source, parent_id=parent or None, folder=folder)
+if ttl:
+    value['ttl_seconds'] = int(ttl)
+print(json.dumps(value))
+PY
+curl --noproxy '*' -fsS -H 'Content-Type: application/json' \
+  --data-binary @"$RUN/move-request.json" "$SITE/v1/plugins/private-vault/agent/move-requests" -o "$RUN/challenge.json"
+python3 - "$RUN" "$SITE" <<'PY'
+import json, pathlib, re, sys, urllib.parse
+run = pathlib.Path(sys.argv[1])
+reply = json.loads((run/'challenge.json').read_text())
+site = urllib.parse.urlsplit(sys.argv[2])
+page = urllib.parse.urlsplit(reply['verification_uri'])
+token = urllib.parse.urlsplit(reply['token_endpoint'])
+assert site.scheme == 'https' and (page.scheme, page.netloc) == (site.scheme, site.netloc)
+assert (token.scheme, token.netloc) == (site.scheme, site.netloc)
+assert re.fullmatch(r'/app/plugins/private-vault/authorize/[0-9a-f]{64}', page.path) and not page.query and not page.fragment
+assert token.path == '/v1/plugins/private-vault/agent/token' and not token.query and not token.fragment
+(run/'device.header').write_text('Authorization: Bearer '+reply['device_code']+'\n')
+(run/'token-endpoint').write_text(reply['token_endpoint'])
+print('本会话工作目录', run)
+print(reply['verification_uri'], reply['user_code'])
+PY
+```
+
+把上面打印的授权链接和核对码交给本人。用可等待的进程轮询，直到本人允许；工具每次启动独立 shell 时恢复同一个 `RUN` 绝对路径。
+
+```sh
+while :; do
+  STATUS=$(curl --noproxy '*' -sS -o "$RUN/token.json" -w '%{http_code}' -X POST \
+    -H @"$RUN/device.header" "$(cat "$RUN/token-endpoint")") || break
+  case "$STATUS" in
+    200) break ;;
+    202) sleep 2 ;;
+    *) break ;;
+  esac
+done
+```
+
+仅在 `STATUS=200` 时继续。确认移动接口仍在同一个 HTTPS 源站，再发起本次移动。
+
+```sh
+python3 - "$RUN" "$SITE" <<'PY'
+import json, pathlib, sys, urllib.parse
+run = pathlib.Path(sys.argv[1])
+reply = json.loads((run/'token.json').read_text())
+site, endpoint = urllib.parse.urlsplit(sys.argv[2]), urllib.parse.urlsplit(reply['move_endpoint'])
+assert reply['scope'] == 'vault:move' and (endpoint.scheme, endpoint.netloc) == (site.scheme, site.netloc)
+assert endpoint.path == '/v1/plugins/private-vault/agent/moves' and not endpoint.query and not endpoint.fragment
+(run/'access.header').write_text('Authorization: Bearer '+reply['access_token']+'\n')
+(run/'move-endpoint').write_text(reply['move_endpoint'])
+PY
+curl --noproxy '*' --fail-with-body -sS -X POST -H @"$RUN/access.header" "$(cat "$RUN/move-endpoint")"
+```
+
 ## 可直接执行的示例
 
 下例使用 curl 和 Python 3 标准库。也可以用任何支持 HTTPS 的客户端。先将 `CORDISS_SITE` 设为自己的 CordisS HTTPS 地址，并把文件路径换成用户实际指定的路径。可按需设置 `VAULT_FOLDER`、`AGENT_LABEL` 和 `TTL_SECONDS`。
