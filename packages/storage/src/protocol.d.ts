@@ -82,6 +82,8 @@ export interface PermanentDeleteSnapshot {
 
 export interface TransferSnapshotOptions {
   signal?: AbortSignal
+  /** Trusted background job owns this lease and must abort it when it ends. */
+  leaseSignal?: AbortSignal
   refreshPrincipal(): Principal | null | Promise<Principal | null>
   /** Up to 16 unique, exact identity permissions, already held by the caller. */
   requiredPermissions?: readonly string[]
@@ -89,6 +91,8 @@ export interface TransferSnapshotOptions {
 
 export interface TransferCommitOptions {
   signal?: AbortSignal
+  /** Trusted host guard: keep the destination object at this exact version through trash publication. */
+  requiredObject?: { namespace: `plugin:${string}`; id: string; version: string }
   refreshPrincipal(): Principal | null | Promise<Principal | null>
   /**
    * Trusted host adapter for guarded transfers: after asynchronous request
@@ -148,6 +152,7 @@ export interface TreeStreamUpload {
 }
 
 export interface StorageService {
+  entry(principal: Principal, namespace: Namespace, id: string): Promise<StorageEntry>
   list(principal: Principal, namespace: Namespace, input?: Pick<EntryLocation, 'parentId'>): Promise<StorageEntry[]>
   mkdir(principal: Principal, namespace: Namespace, input: EntryLocation & { name: string }): Promise<StorageEntry>
   read(principal: Principal, namespace: Namespace, id: string, options?: StorageReadOptions): Promise<StorageReadResult>

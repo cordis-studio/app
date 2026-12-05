@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "CordisS 私密空间上传",
-    "version": "1.0.0",
-    "description": "供 Agent 申请网页授权、领取限时只写 token，通过 HTTPS 上传原始字节。空间密码只在所有者的浏览器输入。"
+    "title": "CordisS 私密空间上传和移动",
+    "version": "1.1.0",
+    "description": "Agent 经所有者授权后上传文件，或把个人文件移动到私密空间。空间密码只由本人在浏览器输入。"
   },
   "servers": [
     {
@@ -70,11 +70,18 @@
         ],
         "responses": {
           "200": {
-            "description": "获得上传 token",
+            "description": "获得与申请类型对应的限时 token",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Token"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Token"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MoveToken"
+                    }
+                  ]
                 }
               }
             }
@@ -270,13 +277,16 @@
     "/revoke": {
       "post": {
         "operationId": "revokeVaultUpload",
-        "summary": "撤销本会话的上传授权或取消待批准申请",
+        "summary": "撤销本会话的授权或取消待批准申请",
         "security": [
           {
             "device": []
           },
           {
             "upload": []
+          },
+          {
+            "move": []
           }
         ],
         "responses": {
@@ -311,6 +321,139 @@
           }
         }
       }
+    },
+    "/move-requests": {
+      "post": {
+        "operationId": "requestVaultMove",
+        "summary": "申请将一个个人文件或目录移动到私密空间",
+        "description": "仅个人文件区；授权页展示实际来源路径，移动完成后源条目进入回收站。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "向本人展示 verification_uri 和 user_code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Challenge"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "申请过多",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/moves": {
+      "post": {
+        "operationId": "moveIntoVault",
+        "summary": "执行已批准的移动",
+        "description": "仅限本次批准的源条目和目标目录。已受理任务不因 token 到期而中止；验证失败保留源文件，状态不明时先核对。",
+        "security": [
+          {
+            "move": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "同一次移动已完成",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveReceipt"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "已验证密文并将源文件移入回收站",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveReceipt"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "需要重新申请授权",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "源变化、原文件保留或同一移动正在执行",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "移动结果不明或服务暂不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "存储容量不足",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -324,6 +467,11 @@
         "type": "http",
         "scheme": "bearer",
         "description": "仅允许新增文件的 access_token"
+      },
+      "move": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "仅允许执行本次批准移动的 access_token"
       }
     },
     "schemas": {
@@ -473,6 +621,101 @@
         "required": [
           "error"
         ]
+      },
+      "MoveRequest": {
+        "type": "object",
+        "properties": {
+          "client": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "folder": {
+            "type": "string",
+            "default": "/"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "估算大小，可省略；授权页会核对实际大小"
+          },
+          "ttl_seconds": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "client",
+          "source_id",
+          "parent_id"
+        ],
+        "additionalProperties": false
+      },
+      "MoveToken": {
+        "type": "object",
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "token_type": {
+            "const": "Bearer"
+          },
+          "scope": {
+            "const": "vault:move"
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix 毫秒"
+          },
+          "expires_in": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "move_endpoint": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "required": [
+          "access_token",
+          "token_type",
+          "scope",
+          "expires_at",
+          "expires_in",
+          "move_endpoint"
+        ],
+        "additionalProperties": false
+      },
+      "MoveReceipt": {
+        "type": "object",
+        "properties": {
+          "moved": {
+            "const": true
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "moved",
+          "source_id"
+        ],
+        "additionalProperties": false
       }
     }
   }

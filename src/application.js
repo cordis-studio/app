@@ -9,7 +9,7 @@ import identity from '@personal-platform/identity-plugin'
 import privateVault from '@personal-platform/private-vault'
 import { acquireDataDirectoryLock, acquireStorageRuntimeLocks, createStorageRuntime, prepareStorageDataDirectory } from '@personal-platform/storage'
 import storagePlugin from '@personal-platform/storage/cordis'
-import { createStorageRoutesPlugin, createTaskRoutesPlugin } from '@personal-platform/storage/routes'
+import { createStorageRoutesPlugin, createTaskRoutesPlugin, createTransferCommitGuard } from '@personal-platform/storage/routes'
 import { mountDevice } from './device.js'
 import { createHost, httpResponse } from './host.js'
 import { openHostFiles } from './host-files.js'
@@ -337,7 +337,21 @@ export async function startApplication(inputConfig, options = {}) {
       tasks: runtime.tasks, respond: httpResponse,
     })))
     disposers.push(await mountDevice(host, config.device))
-    disposers.push(await host.mountPlugin('private-vault', privateVault, { agentUploads: { origin, respond: httpResponse, verifyPrincipal } }))
+    disposers.push(await host.mountPlugin('private-vault', privateVault, { agentUploads: {
+      origin, respond: httpResponse, verifyPrincipal,
+      moveBackend: {
+        storage: runtime.storage,
+        guard(principal, signal) {
+          return createTransferCommitGuard({ principal, signal, verifyPrincipal,
+            reauthorize: async () => Boolean(await verifyPrincipal(principal)),
+            acquireLockedSession: current => {
+              if (typeof lockedSession !== 'function') throw new Error('Locked identity publication is unavailable')
+              return lockedSession(current)
+            },
+          })
+        },
+      },
+    } }))
     const externalStoragePlugin = externalStorage.createExternalStoragePlugin({
       sources: config.externalStorage, state: pluginState.forPlugin('external-storage'), respond: httpResponse, origin, googleCallbackOrigin: origin,
       getBackupDelegation: () => backupDelegation, internalEgress,

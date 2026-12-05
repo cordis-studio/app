@@ -24,6 +24,7 @@ const credentials = createRoot(field('approval-credentials'))
 const durationControl = createRoot(field('duration-control'))
 let owner,
   request,
+  source,
   working = false
 let approvalPending = false
 let credentialError
@@ -37,6 +38,10 @@ const messages = {
   invalid_ttl: '请输入有效期，例如 30m、2h 或 90s。',
   request_unavailable: '请求已结束或不可用，请让 Agent 重新申请。',
   forbidden: '账号会话或权限已变更，请重新打开授权页。',
+  source_missing: '源文件或文件夹不存在，请让 Agent 重新选择。',
+  source_changed: '源文件或文件夹已变化，请让 Agent 重新申请。',
+  source_too_large: '文件夹信息过多，暂时无法通过此方式移动。',
+  body_too_large: '文件夹信息过多，暂时无法通过此方式移动。',
 }
 async function api(path, input) {
   const response = await fetch(path, {
@@ -98,7 +103,8 @@ function DurationPicker({ suggested, disabled, onChange }) {
         },
       }),
       createElement('small', null, 's 表示秒，m 表示分钟，h 表示小时，d 表示天。')),
-    createElement('small', null, '到期后只收完已经开始的文件。'),
+    createElement('small', null, request.kind === 'move'
+      ? '到期后会完成已经开始的移动。' : '到期后只收完已经开始的文件。'),
   )
 }
 function renderDuration() {
@@ -122,7 +128,7 @@ function renderCredentials() {
       }, children),
       t,
       fieldLabel: '目标空间密码',
-      submitText: '允许上传',
+      submitText: request.kind === 'move' ? '允许移动' : '允许上传',
       backText: '拒绝',
       credentialAutoComplete: 'off',
       onSubmit: password => decide('allow', password),
@@ -148,9 +154,12 @@ function render(state, expiresAt) {
     credentials.render(null)
   }
   show('revoke', state === 'approved' || state === 'draining')
-  if (state === 'approved') status('已允许上传。可以关闭此页，Agent 会继续上传。需要撤销时，重新打开这个链接。')
-  else if (state === 'pending') status('请确认这次上传申请。')
-  else if (state === 'draining') status('授权已到期，正在收完已开始的文件。')
+  if (state === 'approved') status(request.kind === 'move'
+    ? '已允许移动。可以关闭此页，Agent 会继续操作。需要撤销时，重新打开这个链接。'
+    : '已允许上传。可以关闭此页，Agent 会继续上传。需要撤销时，重新打开这个链接。')
+  else if (state === 'pending') status(request.kind === 'move' ? '请确认这次移动申请。' : '请确认这次上传申请。')
+  else if (state === 'draining') status(request.kind === 'move'
+    ? '授权已到期，正在完成已经开始的移动。' : '授权已到期，正在收完已开始的文件。')
   else status('该请求已结束。')
 }
 async function load() {
@@ -159,6 +168,7 @@ async function load() {
     const { principal } = await api('/v1/plugins/identity/me')
     if (principal?.credential?.kind !== 'session' || principal.kind !== 'user') {
       owner = null
+      source = undefined
       initializeTheme()
       approvalPending = false
       durationControl.render(null)
@@ -175,6 +185,15 @@ async function load() {
     const data = await api(requestPath)
     owner = principal.id
     request = data
+    const isMove = data.kind === 'move'
+    source = isMove && data.state === 'pending' ? await api(requestPath + '/source') : undefined
+    if (source) {
+      const total = source.entries.reduce((sum, item) => sum + (item.kind === 'file' ? item.size : 0), 0)
+      if (!Number.isSafeInteger(total)) throw Object.assign(new Error(), { code: 'source_too_large' })
+      if (data.requested_seconds === null) data.recommended_seconds = Math.max(1800,
+        Math.ceil(((total / 1024 ** 2) * 1.25 + 120) / 60) * 60)
+      data.size = total
+    }
     void api('/v1/system/preferences').then(preferences => {
       if (!lifetime.signal.aborted && owner === principal.id && preferences?.subjectId === principal.id) {
         applyAppearance(preferences.preferences)
@@ -184,9 +203,16 @@ async function load() {
     field('client').textContent = data.client
     field('code').textContent = data.user_code
     field('folder').textContent = data.folder
-    field('file').textContent =
-      [data.name, data.size === null ? null : data.size.toLocaleString() + ' 字节'].filter(Boolean).join(' · ') ||
-      '未指定文件'
+    field('approval-title').textContent = isMove ? '私密空间移动授权' : '私密空间上传授权'
+    document.title = field('approval-title').textContent + ' · CordisS'
+    field('file-label').textContent = isMove ? '来源' : '预计上传'
+    field('approval-note').textContent = isMove
+      ? '请核对 Agent 显示的核对码、来源路径和目标目录。输入哪个空间的密码，就移动到哪个空间。确认副本完整后，原文件会移入回收站。'
+      : '请核对 Agent 显示的核对码。输入哪个空间的密码，就允许它在有效期内向该空间的目标目录新增多份文件。NAS 通过 HTTPS 接收原文，分块加密后写盘。'
+    field('revoke').textContent = isMove ? '撤销移动授权' : '撤销上传授权'
+    field('file').textContent = isMove
+      ? (source?.path ?? data.source.id) + (data.size === null ? '' : ' · ' + data.size.toLocaleString() + ' 字节')
+      : [data.name, data.size === null ? null : data.size.toLocaleString() + ' 字节'].filter(Boolean).join(' · ') || '未指定文件'
     duration = durationText(data.recommended_seconds).value
     show('details', true)
     render(data.state, data.expires_at)
@@ -227,7 +253,10 @@ async function decide(decision, password) {
       const opening = client.unlockSpace(password, { signal: lifetime.signal })
       password = undefined
       layer = await opening
-      data.binding = await layer.prepareAgentUpload(requestId, request.folder)
+      data.binding = source
+        ? await layer.prepareAgentMove(requestId, request.folder, source.entries)
+        : await layer.prepareAgentUpload(requestId, request.folder)
+      if (source) data.source_entries = source.entries
       layer.lock()
     }
     const result = await api(requestPath + '/decision', data)

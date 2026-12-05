@@ -1,9 +1,9 @@
 ---
 name: cordiss-private-vault-upload
-description: 用标准 HTTPS 和限时只写 token，把 Agent 所在设备上的文件上传到用户用密码选定的 CordisS 私密空间。适用于任意能连接 NAS 的设备。
+description: 用标准 HTTPS 和所有者授权，将本机文件上传或将 CordisS 个人文件区的文件、文件夹移动到用户选择的私密空间。
 ---
 
-# 通过 HTTPS 上传到私密空间
+# 通过 HTTPS 上传或移动到私密空间
 
 ## 可转发的任务
 
@@ -18,6 +18,18 @@ description: 用标准 HTTPS 和限时只写 token，把 Agent 所在设备上�
 3. 把 `verification_uri` 和 `user_code` 给本人。可用桌面浏览器时，主动用系统默认浏览器打开该地址，把页面交给用户。远程或无桌面的会话直接给可点击链接，用户可在同一局域网的另一台设备授权。核对 HTTPS 源站与文档相同。**请用户自己在网页核对请求方和核对码，输入目标空间自己的密码，并确认有效期。不要在对话里询问密码或恢复码，不要代填、截图、读取输入框或提取登录 Cookie。**
 4. 等待原请求，按 `interval` 秒轮询。用户允许后，只有发起请求的一方能用 `device_code` 领取 `access_token`。网页这时可以关闭。授权和上传接口均不接收私密空间密码。真实 token 和设备码放在当前会话专用的私有文件或凭据存储里，避免回显到对话、URL 或共享日志。
 5. 每个文件分配一个新的 32 位小写十六进制请求 ID。用 token 和 `curl --upload-file` 提交文件。收到 `uploaded:true`，核对 `bytes` 后再报告成功。收到确认前始终保留本地原件。
+
+## 将 CordisS 中的文件或文件夹移动到私密空间
+
+此入口处理当前账号的**个人文件区**，包括子文件夹和空目录；它不操作文件侧栏中的 NAS 相册、外部存储或其他用户的文件。目标目录必须已存在。与上传授权分开申请：移动 token 只允许执行本次批准的源条目，不允许上传或读取私密空间。
+
+1. 用有 `storage:access`、`storage:read` 的平台 API Key 请求 `GET /v1/plugins/identity/me` 获得当前用户 ID，再请求 `GET /v1/plugins/storage/user/{用户ID}/entries` 列出根目录；需要下一级时附加 `?parentId={目录ID}`。从结果中确定源条目的 `id`、`parentId` 和 `size`。不要向用户索要账号密码，也不要读取浏览器 Cookie。
+2. 向 `POST /v1/plugins/private-vault/agent/move-requests` 发送 JSON：`client`、`source_id`、`parent_id`（根目录为 `null`）、`folder`（所选私密空间中的目标路径，默认 `/`）。可传源文件字节数 `size`，以及用户明确指定的 `ttl_seconds`。授权页会按实际目录大小建议时长。
+3. 把返回的 `verification_uri` 和 `user_code` 交给本人核对；本人在页面核对来源路径和目标目录，并输入目标空间自己的密码。密码不能进入对话、Agent、请求日志或浏览器自动化。用户批准后，用设备码轮询 `token_endpoint`，只接受 `scope: vault:move`。
+4. 使用收到的移动 token 对 `move_endpoint` 发起不带请求体的 POST，例如 `curl -fsS -X POST -H @"$RUN/access.header" "$MOVE_ENDPOINT"`。头文件内是 `Authorization: Bearer <移动 token>`，须保存在权限为 0600 的私有文件中。token 到期前已受理的移动可继续完成；未开始的操作需要重新授权。
+5. 返回 201 表示已核对加密副本并将原条目移入回收站；同一授权的重复请求返回 200 和 `replayed:true`。若返回 `source_changed`，原条目没有移动。若返回 `source_retained`，原条目保留，私密空间里可能已有一份副本。若返回 `move_outcome_unknown` 或连接中断，不要自动发起新申请或删除源文件：请先让本人核对回收站和私密空间。目录元数据过大时会拒绝请求；文件内容逐块处理，仍受实际容量和配额约束。
+
+所有移动工作在 NAS 上执行，不把文件内容发回 Agent。原文件有变化、权限被收回、密文验证失败或目标索引已变化时，不主动移除原文件。
 
 ## 可直接执行的示例
 

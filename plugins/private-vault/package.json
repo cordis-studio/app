@@ -14,6 +14,9 @@
   "files": [
     "handbook",
     "agent-uploads.js",
+    "agent-move-plan.js",
+    "agent-stream.js",
+    "agent-move.js",
     "agent-inbox.js",
     "server.js",
     "protocol.js",

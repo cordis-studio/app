@@ -1,5 +1,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { CHUNK_BYTES } from './index-tree.js'
+import { blocks } from './agent-stream.js'
+import { executeAgentMove, validateAgentMovePlan } from './agent-move.js'
 import { derivedChunkId, fileKey, importMaster, mailboxFromProof, seal, decodeJson, unseal } from './crypto.js'
 import { decodeBytes, isObjectId } from './protocol.js'
 import {
@@ -22,16 +24,23 @@ const requiredPermissions = [
   'storage:read:plugin:private-vault',
   'storage:write:plugin:private-vault',
 ]
+const movePermissions = ['storage:access', 'storage:read', 'storage:delete', ...requiredPermissions]
 function validOwner(actor) {
   if (actor?.kind !== 'user' || actor.credential?.kind !== 'session') return false
   const permissions = new Set(actor.permissions)
   return requiredPermissions.every((p) => permissions.has(p))
+}
+function validMoveOwner(actor) {
+  if (!validOwner(actor)) return false
+  const permissions = new Set(actor.permissions)
+  return movePermissions.every(p => permissions.has(p))
 }
 const validDuration = (value) =>
   Number.isSafeInteger(value) && value > 0 && value <= 253402300799 - Date.now() / 1000
 const validSize = (value) => Number.isSafeInteger(value) && value >= 0
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value)
 const fields = (value, names) => object(value) && Object.keys(value).every((k) => names.includes(k))
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 function problem(status, code) {
   return Object.assign(new Error(code), { status, code })
 }
@@ -58,40 +67,18 @@ function requestDetails(input) {
   }
 }
 
-async function* blocks(request, size, signal) {
-  let total = 0,
-    offset = 0
-  let block = Buffer.alloc(Math.min(CHUNK_BYTES, size))
-  try {
-    for await (const input of request) {
-      try {
-        signal.throwIfAborted()
-        if (input.byteLength > size - total) throw problem(400, 'size_mismatch')
-        let pos = 0
-        while (pos < input.byteLength) {
-          const n = Math.min(input.byteLength - pos, block.length - offset)
-          block.set(input.subarray(pos, pos + n), offset)
-          pos += n
-          offset += n
-          total += n
-          if (offset === block.length) {
-            yield block
-            block.fill(0)
-            offset = 0
-            block = Buffer.alloc(Math.min(CHUNK_BYTES, size - total))
-          }
-        }
-      } finally {
-        input.fill(0)
-      }
-    }
-    if (total !== size) throw problem(400, 'size_mismatch')
-  } finally {
-    block.fill(0)
+function moveRequestDetails(input) {
+  if (!fields(input, ['client', 'folder', 'source_id', 'parent_id', 'size', 'ttl_seconds']) ||
+      typeof input.source_id !== 'string' || !uuid.test(input.source_id) ||
+      !(input.parent_id === null || typeof input.parent_id === 'string' && uuid.test(input.parent_id))) {
+    throw problem(400, 'invalid_request')
   }
+  return { ...requestDetails({ client: input.client, folder: input.folder, size: input.size,
+    ttl_seconds: input.ttl_seconds }), kind: 'move',
+    source: { id: input.source_id, parentId: input.parent_id } }
 }
 
-export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
+export function installAgentUploads(ctx, { respond, verifyPrincipal, origin, moveBackend }) {
   const requests = new Map(),
     devices = new Map(),
     tokens = new Map()
@@ -105,6 +92,8 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
     r.stop?.abort()
     r.writer = null
     r.principal = null
+    r.plan = null
+    r.entries = null
     r.finished.clear()
     tokens.delete(r.tokenHash)
   }
@@ -116,6 +105,8 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
         tokens.delete(r.tokenHash)
         r.state = 'expired'
         r.writer = null
+        r.plan = null
+        r.entries = null
         r.finished.clear()
       }
       if (r.inFlight.size) continue
@@ -162,6 +153,13 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
           forbidden: [403, 'authorization_revoked'],
           unauthenticated: [403, 'authorization_revoked'],
           aborted: [409, 'cancelled'],
+          authorization_revoked: [403, 'authorization_revoked'],
+          invalid_source: [400, 'invalid_source'],
+          invalid_plan: [400, 'invalid_plan'],
+          not_found: [404, 'source_missing'],
+          changed: [409, 'source_changed'],
+          source_retained: [409, 'source_retained'],
+          outcome_unknown: [503, 'move_outcome_unknown'],
         }
         const [status, code] = error.status
           ? [error.status, error.code]
@@ -170,7 +168,8 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
           status,
           {
             error: code,
-            ...(code === 'authorization_required' && { authorization_endpoint: url(context) + '/requests' }),
+            ...(code === 'authorization_required' && { authorization_endpoint: url(context) +
+              (req.url?.split('?')[0].endsWith('/moves') ? '/move-requests' : '/requests') }),
           },
           {
             ...(status === 401 && { 'WWW-Authenticate': 'Bearer realm="CordisS vault upload"' }),
@@ -181,8 +180,7 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
     })
   }
   const json = { method: 'POST', body: 'json', maxBodyBytes: 32_768 }
-  register('requests', { ...json, public: true }, (req, c) => {
-    const details = requestDetails(c.input)
+  function createRequest(req, c, details) {
     let pending = 0
     for (const r of requests.values()) if (r.state === 'pending' && r.address === req.remoteAddress) pending++
     if (pending >= 32 || requests.size >= 1024) throw problem(429, 'too_many_requests')
@@ -214,6 +212,12 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
       expires_in: pendingMs / 1000,
       interval: 2,
     })
+  }
+  register('requests', { ...json, public: true }, (req, c) =>
+    createRequest(req, c, { ...requestDetails(c.input), kind: 'upload' }))
+  register('move-requests', { ...json, public: true }, (req, c) => {
+    if (!moveBackend) throw problem(503, 'unavailable')
+    return createRequest(req, c, moveRequestDetails(c.input))
   })
   function ownerRequest(c, req, mutation) {
     if (
@@ -236,9 +240,43 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
       state: r.state === 'expired' && r.inFlight.size ? 'draining' : r.state,
       recommended_seconds: r.recommended,
       expires_at: r.expires ?? r.pendingUntil,
+      ...(r.kind === 'move' && { kind: 'move', source: r.source, requested_seconds: r.requested_seconds }),
     }
   })
-  register('requests/:id/decision', { ...json, permission: 'private-vault:use' }, async (req, c) => {
+  register('requests/:id/source', { method: 'GET', permission: 'private-vault:use' }, async (req, c) => {
+    const r = ownerRequest(c, req, false)
+    if (r.kind !== 'move' || r.state !== 'pending' || !moveBackend || !validMoveOwner(c.principal) ||
+        !(await c.reauthorize())) throw problem(403, 'forbidden')
+    const storage = moveBackend.storage, principal = c.principal, scope = 'user:' + principal.id
+    const root = await storage.entry(principal, scope, r.source.id)
+    if (root.parentId !== r.source.parentId) throw problem(409, 'source_changed')
+    const parts = [root.name], ancestors = new Set([root.id])
+    for (let parent = root.parentId; parent !== null;) {
+      if (ancestors.has(parent)) throw problem(409, 'source_changed')
+      ancestors.add(parent)
+      if (!(await c.reauthorize())) throw problem(403, 'forbidden')
+      const entry = await storage.entry(principal, scope, parent)
+      if (entry.kind !== 'directory') throw problem(409, 'source_changed')
+      parts.unshift(entry.name)
+      parent = entry.parentId
+    }
+    const entries = [root], seen = new Set([root.id])
+    let bytes = Buffer.byteLength(JSON.stringify(root))
+    for (let offset = 0; offset < entries.length; offset++) {
+      if (!(await c.reauthorize())) throw problem(403, 'forbidden')
+      const entry = entries[offset]
+      if (entry.kind !== 'directory') continue
+      for (const child of await storage.list(principal, scope, { parentId: entry.id })) {
+        if (seen.has(child.id)) throw problem(409, 'source_changed')
+        seen.add(child.id)
+        bytes += Buffer.byteLength(JSON.stringify(child))
+        if (bytes > 2 * 1024 * 1024) throw problem(413, 'source_too_large')
+        entries.push(child)
+      }
+    }
+    return { path: '/' + parts.join('/'), entries }
+  })
+  register('requests/:id/decision', { ...json, maxBodyBytes: 4 * 1024 * 1024, permission: 'private-vault:use' }, async (req, c) => {
     const r = ownerRequest(c, req, true),
       data = c.input
     if (!object(data) || data.expected_owner !== c.principal.id) throw problem(403, 'forbidden')
@@ -257,13 +295,24 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
     }
     if (
       data.decision !== 'allow' ||
-      !fields(data, ['decision', 'expected_owner', 'duration_seconds', 'binding']) ||
+      !fields(data, r.kind === 'move'
+        ? ['decision', 'expected_owner', 'duration_seconds', 'binding', 'source_entries']
+        : ['decision', 'expected_owner', 'duration_seconds', 'binding']) ||
       !validDuration(data.duration_seconds) ||
-      !fields(data.binding, ['mailbox', 'proof', 'writer', 'binding']) ||
+      !fields(data.binding, r.kind === 'move'
+        ? ['mailbox', 'proof', 'writer', 'binding', 'indexId', 'expected', 'index', 'files']
+        : ['mailbox', 'proof', 'writer', 'binding']) ||
       !isObjectId(data.binding.mailbox)
     )
       throw problem(400, 'invalid_request')
     if (r.state !== 'pending' || r.pendingUntil <= Date.now()) throw problem(409, 'request_unavailable')
+    if (r.kind === 'move') {
+      if (!moveBackend || !validMoveOwner(c.principal) || !Array.isArray(data.source_entries) ||
+          data.source_entries[0]?.id !== r.source.id || data.source_entries[0]?.parentId !== r.source.parentId) {
+        throw problem(403, 'forbidden')
+      }
+      validateAgentMovePlan(data.source_entries, data.binding)
+    }
     let raw, proof
     try {
       proof = decodeBytes(data.binding.proof, 32)
@@ -288,6 +337,11 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
     r.principal = c.principal
     r.mailbox = data.binding.mailbox
     r.binding = data.binding.binding
+    if (r.kind === 'move') {
+      const { writer: _writer, proof: _proof, ...plan } = data.binding
+      r.plan = structuredClone(plan)
+      r.entries = structuredClone(data.source_entries)
+    }
     r.stop = new AbortController()
     r.writer = writer
     r.state = 'approved'
@@ -306,10 +360,10 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
     return {
       access_token: makeToken(device),
       token_type: 'Bearer',
-      scope: 'vault:upload',
+      scope: r.kind === 'move' ? 'vault:move' : 'vault:upload',
       expires_at: r.expires,
       expires_in: Math.max(0, Math.ceil((r.expires - Date.now()) / 1000)),
-      upload_endpoint: url(c) + '/files',
+      ...(r.kind === 'move' ? { move_endpoint: url(c) + '/moves' } : { upload_endpoint: url(c) + '/files' }),
     }
   })
   register('revoke', { method: 'POST', public: true, bearer: true }, (req) => {
@@ -326,6 +380,7 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
   register('files/:uploadId', { method: 'PUT', public: true, bearer: true }, async (req, c) => {
     const r = typeof req.bearerToken === 'string' ? tokens.get(hash(req.bearerToken)) : null
     if (!r || !active(r)) throw problem(401, 'authorization_required')
+    if (r.kind !== 'upload') throw problem(403, 'forbidden')
     const principal = r.principal,
       writer = r.writer
     if (!validOwner(await verifyPrincipal(principal))) {
@@ -443,6 +498,35 @@ export function installAgentUploads(ctx, { respond, verifyPrincipal, origin }) {
           /* Staged objects expire at the storage layer. */
         }
       }
+      prune()
+    }
+  })
+  register('moves', { method: 'POST', public: true, bearer: true }, async (req) => {
+    const r = typeof req.bearerToken === 'string' ? tokens.get(hash(req.bearerToken)) : null
+    if (!r || !active(r)) throw problem(401, 'authorization_required')
+    if (r.kind !== 'move' || !moveBackend) throw problem(403, 'forbidden')
+    if (r.moveReceipt) return respond(200, { ...r.moveReceipt, replayed: true })
+    if (r.inFlight.size) throw problem(409, 'move_in_progress')
+    const principal = r.principal, writer = r.writer, plan = r.plan, entries = r.entries
+    if (!validMoveOwner(await verifyPrincipal(principal))) {
+      destroyGrant(r, 'revoked')
+      throw problem(403, 'authorization_revoked')
+    }
+    if (!active(r)) throw problem(401, 'authorization_required')
+    if (r.moveReceipt) return respond(200, { ...r.moveReceipt, replayed: true })
+    if (r.inFlight.size) throw problem(409, 'move_in_progress')
+    r.inFlight.add('move')
+    const job = new AbortController()
+    const signal = AbortSignal.any([lifetime.signal, r.stop.signal, job.signal])
+    try {
+      const result = await executeAgentMove({ entries, plan, grant: r.id, writer, principal,
+        storage: moveBackend.storage, guard: moveBackend.guard(principal, signal),
+        provider: ctx.platformVaultStorage, signal })
+      if (active(r)) r.moveReceipt = result
+      return respond(201, result)
+    } finally {
+      job.abort()
+      r.inFlight.delete('move')
       prune()
     }
   })

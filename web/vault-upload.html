@@ -8,7 +8,7 @@
 <body>
   <main class="vault-page">
     <header><img src="/icons/cordiss-mark-192.png" alt="" width="32" height="32"><strong>CordisS</strong></header>
-    <h1>私密空间上传授权</h1>
+    <h1 id="approval-title">私密空间上传授权</h1>
     <p id="status" role="status" aria-live="polite">正在读取请求…</p>
     <section id="login" hidden>
       <a class="primary" href="/" target="_blank" rel="noopener noreferrer">登录 CordisS</a>
@@ -21,10 +21,10 @@
           <dt>请求方</dt><dd id="client"></dd>
           <dt>核对码</dt><dd id="code"></dd>
           <dt>目标目录</dt><dd id="folder"></dd>
-          <dt>预计上传</dt><dd id="file"></dd>
+          <dt id="file-label">预计上传</dt><dd id="file"></dd>
         </dl>
         <div id="approval-context" hidden>
-          <p>请核对 Agent 显示的核对码。输入哪个空间的密码，就允许它在有效期内向该空间的目标目录新增多份文件。NAS 通过 HTTPS 接收原文，分块加密后写盘。</p>
+          <p id="approval-note">请核对 Agent 显示的核对码。输入哪个空间的密码，就允许它在有效期内向该空间的目标目录新增多份文件。NAS 通过 HTTPS 接收原文，分块加密后写盘。</p>
           <div id="duration-control"></div>
         </div>
       </div>

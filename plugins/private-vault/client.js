@@ -4,7 +4,8 @@ import {
   matchingEnvelope, randomId, recoverEnvelope, requireDifferentPassword, requireVaultCrypto, seal, unseal,
 } from './crypto.js'
 import { createSpaceRoutes } from './space-routes.js'
-import { fileMaterial, isUploadFile, prepareUpload, receiveUploads } from './agent-inbox.js'
+import { fileMaterial, folderParts, isUploadFile, prepareUpload, receiveUploads, uploadFilePrefix } from './agent-inbox.js'
+import { moveSourceDescriptors, moveSourceTree } from './agent-move-plan.js'
 import {
   CHUNK_BYTES, DERIVED_CHUNKS, createDirectory, createFile, directoryEntries, indexValue, moveEntries, planImport,
   publicMetadata, readTree, requireEntryName, requireUniqueName, subtree,
@@ -230,6 +231,39 @@ export function createVaultClient({ request, receiveAgentUploads = true }) {
         const binding = await prepareUpload(master, grant, folder, tree)
         assertActive(signal)
         return binding
+      },
+      async prepareAgentMove(grant, folder, sourceEntries) {
+        const { master, key } = activeKeys()
+        const root = moveSourceTree(sourceEntries)
+        const tree = await readIndex(indexId, key, signal)
+        let parentId = null
+        for (const name of folderParts(folder)) {
+          const item = tree.byParent.get(parentId)?.find(entry =>
+            entry.kind === 'directory' && entry.name.normalize('NFC') === name)
+          if (!item) throw new VaultError('folder_missing')
+          parentId = item.id
+        }
+        const plan = planImport(tree, parentId, moveSourceDescriptors(root))
+        const created = [], files = []
+        for (const entry of plan) {
+          assertActive(signal)
+          if (entry.kind === 'directory') {
+            created.push(entry)
+            continue
+          }
+          const source = await entry.openFile({ signal })
+          assertActive(signal)
+          const modifiedAt = Date.parse(source.updatedAt)
+          const file = createFile({ name: source.name, size: source.size, type: 'application/octet-stream',
+            lastModified: modifiedAt, slice() {} }, entry.parentId)
+          file.id = uploadFilePrefix + randomId().slice(uploadFilePrefix.length)
+          created.push(file)
+          files.push({ sourceId: source.id, id: file.id, name: file.name, size: file.size, modifiedAt })
+        }
+        const binding = await prepareUpload(master, grant, folder, tree)
+        const encrypted = await writeIndex(indexId, key, [...tree.entries, ...created])
+        assertActive(signal)
+        return { ...binding, indexId, expected: tree.version, index: encodeBytes(encrypted), files }
       },
       async list(parentId = null) {
         const original = readIndex(indexId, activeKeys().key, signal)

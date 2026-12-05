@@ -1059,7 +1059,7 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
     }, { requiresRead: true })
   }
 
-  function issueTransferSnapshot(scope, binding) {
+  function issueTransferSnapshot(scope, binding, leaseSignal) {
     const now = performance.now()
     let outstanding = 0
     for (const [digest, pending] of transferSnapshots) {
@@ -1069,8 +1069,14 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
     if (outstanding >= maxUserTransferSnapshots || transferSnapshots.size >= maxTransferSnapshots) {
       throw new ServiceError('transfer_limit_exceeded')
     }
+    if (leaseSignal?.aborted) throw new ServiceError('aborted')
     const snapshot = randomBytes(32).toString('base64url')
-    transferSnapshots.set(transferSnapshotDigest(snapshot), { scope, ...binding, expiresAt: now + transferSnapshotLifetime })
+    const digest = transferSnapshotDigest(snapshot)
+    const pending = { scope, ...binding, expiresAt: leaseSignal ? Infinity : now + transferSnapshotLifetime }
+    transferSnapshots.set(digest, pending)
+    leaseSignal?.addEventListener('abort', () => {
+      if (transferSnapshots.get(digest) === pending) transferSnapshots.delete(digest)
+    }, { once: true })
     return snapshot
   }
 
@@ -1136,14 +1142,20 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
 
   function createTransferSnapshot(principal, namespace, id, options = {}) {
     const requiredPermissions = transferPermissions(options.requiredPermissions)
+    if (options.leaseSignal !== undefined && !(options.leaseSignal instanceof AbortSignal)) {
+      throw new ServiceError('invalid_input')
+    }
     return mutateTrash(principal, namespace, 'storage:delete', options, scope => {
       const entry = findEntry(entries, scope, id)
-      const snapshot = issueTransferSnapshot(scope, { id, requiredPermissions })
+      const snapshot = issueTransferSnapshot(scope, { id, requiredPermissions }, options.leaseSignal)
       return { snapshot, entry: publicEntry(entry) }
     }, { requiresRead: true, requiredPermissions })
   }
 
   function trashTransferSnapshot(principal, namespace, id, snapshot, options = {}) {
+    const suppliedTarget = options.requiredObject
+    const target = suppliedTarget && typeof suppliedTarget === 'object' && !Array.isArray(suppliedTarget)
+      ? { ...suppliedTarget } : suppliedTarget
     return mutateTrash(principal, namespace, 'storage:delete', options, async (scope, assertPermission, publishWithPermission) => {
       if (!isObjectId(id)) throw new ServiceError('invalid_input')
       const digest = transferSnapshotDigest(snapshot)
@@ -1153,12 +1165,30 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
       }
       const pending = transferSnapshots.get(digest)
       if (pending?.scope !== scope || pending.id !== id) throw new ServiceError('conflict')
+      let targetKey
+      if (target !== undefined) {
+        if (!target || typeof target !== 'object' || Array.isArray(target) ||
+            Object.keys(target).sort().join(',') !== 'id,namespace,version' ||
+            typeof target.namespace !== 'string' || !target.namespace.startsWith('plugin:') ||
+            !isLogicalObjectId(target.id) || !isObjectId(target.version)) {
+          throw new ServiceError('invalid_input')
+        }
+        validateNamespace(target.namespace)
+        if (!pending.requiredPermissions.includes('storage:read:' + target.namespace)) {
+          throw new ServiceError('forbidden')
+        }
+        targetKey = objectKey(target.namespace, scope, target.id)
+      }
+      const assertTarget = () => {
+        if (targetKey && objects.get(targetKey)?.version !== target.version) throw new ServiceError('conflict')
+      }
       function assertUnexpired() {
         if (pending.expiresAt > performance.now()) return
         transferSnapshots.delete(digest)
         throw new ServiceError('conflict')
       }
       assertUnexpired()
+      assertTarget()
       if (pending.requiredPermissions.length) await assertPermission(pending.requiredPermissions)
       const [record] = await commitTrash(scope, [id], {
         transferSnapshotDigest: digest,
@@ -1166,6 +1196,7 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
           if (pending.requiredPermissions.length) {
             await publishWithPermission(pending.requiredPermissions, () => {
               assertUnexpired()
+              assertTarget()
               publish()
             })
           } else {
@@ -1222,6 +1253,9 @@ export async function createStorageService({ directory, quotas = {}, getGroupIds
   }
 
   return Object.freeze({
+    entry(principal, namespace, id) {
+      return perform(principal, namespace, 'storage:read', scope => publicEntry(findEntry(entries, scope, id)))
+    },
     list(principal, namespace, { parentId = null } = {}) {
       return perform(principal, namespace, 'storage:read', async scope => {
         checkFolder(entries, scope, parentId)

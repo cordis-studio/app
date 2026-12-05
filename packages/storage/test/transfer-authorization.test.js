@@ -83,6 +83,54 @@ test('additional requirements are bounded, exact, copied and checked at snapshot
   assert.equal(inventory.includes(second), false)
 })
 
+test('a live background transfer holds its source snapshot until it finishes or is cancelled', async t => {
+  const disk = await fixture(t)
+  const service = await disk.open()
+  const source = await service.write(alice, scope, upload())
+  const cancelledSource = await service.write(alice, scope, upload('cancelled.txt'))
+  let now = performance.now()
+  t.mock.method(performance, 'now', () => now)
+  const ordinary = await service.createTransferSnapshot(alice, scope, source.id, options())
+  const lifetime = new AbortController()
+  const leased = await service.createTransferSnapshot(alice, scope, source.id,
+    options(alice, { requiredPermissions: [required], leaseSignal: lifetime.signal }))
+  const cancelled = new AbortController()
+  const abandoned = await service.createTransferSnapshot(alice, scope, cancelledSource.id,
+    options(alice, { leaseSignal: cancelled.signal }))
+  cancelled.abort()
+  await rejectsCode(() => service.trashTransferSnapshot(alice, scope, cancelledSource.id, abandoned.snapshot, options()), 'conflict')
+  now += 60 * 60 * 1000 + 1
+  await rejectsCode(() => service.trashTransferSnapshot(alice, scope, source.id, ordinary.snapshot, options()), 'conflict')
+  const receipt = await service.trashTransferSnapshot(alice, scope, source.id, leased.snapshot, options())
+  assert.equal(receipt.id, source.id)
+  assert.equal(await text((await service.read(alice, scope, cancelledSource.id)).stream), 'private original')
+  lifetime.abort()
+})
+
+test('guarded trash preserves the original if the verified vault index changed', async t => {
+  const disk = await fixture(t)
+  const service = await disk.open()
+  const principal = { ...alice, permissions: [...alice.permissions, 'storage:read:plugin:private-vault',
+    'storage:write:plugin:private-vault'] }
+  const source = await service.write(principal, scope, upload())
+  const objects = service.openObjects(principal, 'plugin:private-vault')
+  const indexId = '1'.repeat(64)
+  async function publish(expected, content) {
+    const transaction = await objects.begin()
+    return objects.commit({ transaction, id: indexId, expected, data: Buffer.from(content) })
+  }
+  const firstVersion = await publish(null, 'encrypted-index-v1')
+  const { snapshot } = await service.createTransferSnapshot(principal, scope, source.id, options(principal, {
+    requiredPermissions: ['storage:read:plugin:private-vault'],
+  }))
+  const requiredObject = { namespace: 'plugin:private-vault', id: indexId, version: firstVersion }
+  await publish(firstVersion, 'encrypted-index-v2')
+  await rejectsCode(() => service.trashTransferSnapshot(principal, scope, source.id, snapshot,
+    options(principal, { requiredObject })), 'conflict')
+  assert.equal(await text((await service.read(principal, scope, source.id)).stream), 'private original')
+  assert.deepEqual(await service.listTrash(principal, scope), [])
+})
+
 test('revocation in the serialized queue and immediately before publication preserves the original', { timeout: 5000 }, async t => {
   const disk = await fixture(t)
   const service = await disk.open()

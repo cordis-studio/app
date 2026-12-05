@@ -96,11 +96,12 @@ function trashMutation({ principal, request, origin, lifecycle, reauthorize, ver
   }
 }
 
-function transferMutation(context) {
-  const { principal, reauthorize, verifyPrincipal, acquireLockedSession } = context
-  const mutation = trashMutation(context)
+export function createTransferCommitGuard({ principal, signal, reauthorize, verifyPrincipal, acquireLockedSession }) {
+  if (typeof reauthorize !== 'function' || typeof verifyPrincipal !== 'function' || !(signal instanceof AbortSignal)) {
+    throw new ServiceError('unavailable')
+  }
   return {
-    ...mutation,
+    signal,
     async refreshPrincipal() {
       if (await reauthorize() !== true) return null
       const current = await verifyPrincipal(principal)
@@ -112,7 +113,7 @@ function transferMutation(context) {
       if (typeof acquireLockedSession !== 'function') throw new ServiceError('unavailable')
       const deadline = performance.now() + 5000
       while (true) {
-        if (mutation.signal.aborted) throw new ServiceError('aborted')
+        if (signal.aborted) throw new ServiceError('aborted')
         let lease
         try {
           const result = acquireLockedSession(principal)
@@ -141,13 +142,18 @@ function transferMutation(context) {
           if (lease) lease.release()
         }
         try {
-          await delay(Math.min(25, Math.max(0, deadline - performance.now())), undefined, { signal: mutation.signal })
+          await delay(Math.min(25, Math.max(0, deadline - performance.now())), undefined, { signal })
         } catch {
           throw new ServiceError('aborted')
         }
       }
     },
   }
+}
+
+function transferMutation(context) {
+  const mutation = trashMutation(context)
+  return createTransferCommitGuard({ ...context, signal: mutation.signal })
 }
 
 // The original endpoint accepted a bodyless POST. Read the optional bounded
